@@ -27,6 +27,8 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
+ * v77: default mode is now WallFrost (pre-blurred wallpaper texture, no gating; aodwp_bglass_mode 1); the live-blur path below is kept
+ * for mode 0, live wallpapers and failed texture builds.
  * v67: frosted glass "D" (ColorOS-like) for Nothing's big 2x2 home folders (BigFolderIcon).
  * Takes over PreviewBackground.drawBackground for big folders only: live SurfaceFlinger blur of the wallpaper,
  * white frost, soft top highlight, bright-top / dim-bottom rim, and a soft gray-blue drop shadow outside the plate.
@@ -96,14 +98,40 @@ final class BigGlass {
         boolean aOk = true, want; float a = 1f; long clearSince; float level; long lastT; boolean blurOn; float pA = -1f, pS = -1f;
         // listener bookkeeping (loop-free: compares only with its own previous observation)
         boolean obsWant, obsReady; float sentA = 1f;
-        android.view.ViewTreeObserver.OnPreDrawListener pre;
+        android.view.ViewTreeObserver.OnPreDrawListener pre, fpre;
+        final float[] lm = new float[9];
         // cached shadow (ALPHA_8, tinted by the paint colour)
         Bitmap sb; int sbW, sbH, sbPad; float sbDen;
     }
 
     static volatile boolean RESUMED = true;
     static final WeakHashMap<View, H> HS = new WeakHashMap<>();
-    static final Paint P = new Paint(Paint.ANTI_ALIAS_FLAG), SP = new Paint(Paint.FILTER_BITMAP_FLAG);
+    static final Paint P = new Paint(Paint.ANTI_ALIAS_FLAG), SP = new Paint(Paint.FILTER_BITMAP_FLAG), FP = new Paint(Paint.FILTER_BITMAP_FLAG);
+    static final Runnable INV_ALL = new Runnable() { @Override public void run() {
+        try { for (View v : HS.keySet()) if (v != null) v.invalidate(); } catch (Throwable ignored) {} } };
+    /** Redraws every plate (texture ready / wallpaper changed / zoom). Safe from any thread. */
+    static void invalidateAll() { try { WallFrost.MAIN.post(INV_ALL); } catch (Throwable ignored) {} }
+
+    /** Frost mode: re-records the plate only when its screen transform changed (ancestors' scroll/scale/translation don't redraw children). */
+    static void watchFrost(final View v, final H h) {
+        if (h.fpre != null) return;
+        final WeakReference<View> wr = new WeakReference<>(v);
+        h.fpre = new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                try {
+                    View x = wr.get();
+                    if (x == null || !x.isAttachedToWindow()) {
+                        if (x != null) x.getViewTreeObserver().removeOnPreDrawListener(this);
+                        h.fpre = null; return true;
+                    }
+                    if (WallFrost.ready() && WallFrost.moved(x, h.lm)) x.invalidate();
+                } catch (Throwable ignored) {}
+                return true;
+            }
+        };
+        v.getViewTreeObserver().addOnPreDrawListener(h.fpre);
+    }
+
 
     // ---- launcher environment (state NORMAL, dragging), polled at most every 40 ms ----
     static WeakReference<Object> LA;
@@ -236,7 +264,13 @@ final class BigGlass {
                 }
             });
             Class<?> la = XposedHelpers.findClassIfExists("com.android.launcher3.Launcher", cl);
+            WallFrost.hookZoom();
             if (la != null) {
+                XposedBridge.hookAllMethods(la, "onCreate", new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        try { if (WallFrost.mode()) WallFrost.init((Context) p.thisObject); } catch (Throwable ignored) {}
+                    }
+                });
                 XposedBridge.hookAllMethods(la, "onResume", new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
                         try { LA = new WeakReference<>(p.thisObject); RESUMED = true; if (!unlockWin(SystemClock.uptimeMillis())) busy(); killAll(true); } catch (Throwable ignored) {}
@@ -284,6 +318,7 @@ final class BigGlass {
         if (now - cfgT < 300) return;
         cfgT = now;
         cBlur = g("aodwp_bglass_blur", 40); cTint = g("aodwp_bglass_tint", 30); cTintNb = g("aodwp_bglass_tint_nb", 42);
+        if (WallFrost.builtBlur >= 0 && WallFrost.builtBlur != cBlur && WallFrost.state == WallFrost.READY) WallFrost.rebuild("blur");
         cHl = g("aodwp_bglass_hl", 16); cRim = g("aodwp_bglass_rim", 60); cSh = g("aodwp_bglass_shadow", 22);
     }
 
@@ -311,6 +346,11 @@ final class BigGlass {
         int ox = fBaseX.getInt(pb) - (scaled - radius), oy = fBaseY.getInt(pb) - (scaled - radius);
         if (!h.kSet || ox != h.kOx || oy != h.kOy || scaled != h.kRad || type != h.kType) {
             if (!rebuild(pb, h, type, ox, oy, scaled, now)) return false;
+        }
+
+        if (WallFrost.active(c)) {
+            try { drawFrost(v, h, cv, c, den, now); return true; }
+            catch (Throwable t) { Hook.log("bglass frost: " + t); WallFrost.state = WallFrost.FAILED; }
         }
 
         watch(v, h);
@@ -368,21 +408,39 @@ final class BigGlass {
             h.blurOn = false;
         }
 
+        float lv = blurred ? h.level : 0f;
+        layers(cv, h, den, cTintNb + (cTint - cTintNb) * lv, ta, null, null);
+        if (!logged) { logged = true; Hook.log("bglass drawing blurred=" + blurred + " r=" + h.r.toShortString() + " corner=" + h.corner); }
+        return true;
+    }
+
+    /** Frost mode: shadow, pre-blurred wallpaper texture (or the denser fallback tint until it exists), tint, highlight, rim. Always on. */
+    static void drawFrost(View v, H h, Canvas cv, Context c, float den, long now) {
+        watchFrost(v, h);
+        if (cSh > 0 && !shadowBroken) {
+            try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: " + t); }
+        }
+        layers(cv, h, den, 0f, 1f, v, null);
+        if (!logged) { logged = true; Hook.log("bglass frost drawing tex=" + WallFrost.ready() + " r=" + h.r.toShortString()); }
+    }
+
+    /** Clipped to the plate: [frost texture] + white tint + top highlight + rim. frostView != null = frost mode (tint chosen by texture presence). */
+    static void layers(Canvas cv, H h, float den, float tintPct, float ta, View frostView, Object unused) {
         int s = cv.save();
         try {
             cv.clipPath(h.path);
-            // 3) white frost: denser fallback cross-faded into the lighter blurred tint
-            float lv = blurred ? h.level : 0f;
-            float tint = cTintNb + (cTint - cTintNb) * lv;
+            if (frostView != null) {
+                boolean tex = false;
+                try { tex = WallFrost.drawTex(cv, frostView, h.lm, FP); } catch (Throwable t) { Hook.log("bglass tex: " + t); }
+                tintPct = tex ? cTint : cTintNb;
+            }
             P.setShader(null); P.setStyle(Paint.Style.FILL);
-            P.setColor(android.graphics.Color.argb(Math.round(255 * tint / 100f * ta), 255, 255, 255));
+            P.setColor(android.graphics.Color.argb(Math.round(255 * tintPct / 100f * ta), 255, 255, 255));
             cv.drawRect(h.r, P);
-            // 4) soft top highlight
             if (cHl > 0) {
                 P.setShader(h.hlG); P.setAlpha(Math.round(255 * cHl / 100f * ta));
                 cv.drawRect(h.r, P);
             }
-            // 5) rim: bright on top, fading toward the bottom (stroke clipped to the inside = 1dp visible)
             if (cRim > 0) {
                 P.setStyle(Paint.Style.STROKE); P.setStrokeWidth(2f * den);
                 P.setShader(h.rimG); P.setAlpha(Math.round(255 * cRim / 100f * ta));
@@ -392,8 +450,6 @@ final class BigGlass {
             P.setShader(null); P.setStyle(Paint.Style.FILL); P.setAlpha(255);
             cv.restoreToCount(s);
         }
-        if (!logged) { logged = true; Hook.log("bglass drawing blurred=" + blurred + " r=" + h.r.toShortString() + " corner=" + h.corner); }
-        return true;
     }
 
     /** Recomputes path, bounds, corner and gradient matrices. Runs only when the plate geometry changes (allocation allowed here). */

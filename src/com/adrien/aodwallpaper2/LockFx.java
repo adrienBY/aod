@@ -32,6 +32,9 @@ final class LockFx {
     static Drawable decorBg; static boolean bgSaved, active;
     static ColorDrawable black;
     static int lastBlur = -1;
+    /** v77: the OUT broadcast came from the power sequence (seq) / SystemUI could not run the scene (force). */
+    static boolean seq, force;
+    static boolean ownerOn() { return g("aodwp_lock_owner", 1) == 1; }
 
     /** Super ("MIUI") wallpapers do their own AOD dim / zoom: no black fade for them. */
     static boolean superWallpaper(View v) {
@@ -45,6 +48,11 @@ final class LockFx {
     static boolean out(final View root) {
         try {
             if (!on() || !(root instanceof ViewGroup) || ((ViewGroup) root).getChildCount() == 0) return false;
+            if (seq && !force && ownerOn()) {
+                // v77: SystemUI owns the whole scene (the closing home leash fades there): the launcher view stays untouched
+                Hook.log("lockfx out: SystemUI owns the scene, launcher view untouched (t=" + android.os.SystemClock.uptimeMillis() + ")");
+                return true;
+            }
             cancel();
             final ViewGroup d = (ViewGroup) root;
             final View c = d.getChildAt(0);

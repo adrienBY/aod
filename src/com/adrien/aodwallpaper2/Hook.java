@@ -39,6 +39,7 @@ public class Hook implements IXposedHookLoadPackage {
     static void sendGoingAway(String why) {
         try { Fp.unlocked(); } catch (Throwable ignored) {}
         try { CosClock.onUnlock(); } catch (Throwable ignored) {}
+        try { Scene.abortAll("going away: " + why); } catch (Throwable ignored) {}
         long now = SystemClock.uptimeMillis();
         if (now - lastSent < 1500) return;
         try {
@@ -91,6 +92,7 @@ public class Hook implements IXposedHookLoadPackage {
                         try {
                             Application app = (Application) p.args[0];
                             Shot.register(app);
+                            try { Scene.register(app); } catch (Throwable t) { log("scene reg: " + t); }
                             FpDrop.boot(app);
                             if (Settings.Secure.getInt(app.getContentResolver(), KEY, 0) != 1)
                                 Settings.Secure.putInt(app.getContentResolver(), KEY, 1);
@@ -227,7 +229,12 @@ public class Hook implements IXposedHookLoadPackage {
                     try {
                         if (p.args.length < 4 || p.args[1] == null || !p.args[1].getClass().getName().equals("android.window.TransitionInfo")) return;
                         Object info = p.args[1];
-                        if (((Integer) XposedHelpers.callMethod(info, "getFlags") & 0x40) == 0) return; // KEYGUARD_APPEARING
+                        int ifl = (Integer) XposedHelpers.callMethod(info, "getFlags");
+                        // v77: Android 16 shell: KeyguardTransitionHandler.isKeyguardAppearing = flags & 0x800 (TRANSIT_FLAG_KEYGUARD_APPEARING) or 0x8000.
+                        // (0x40 was wrong: that is the "keyguard locked" flag used for occlude / unocclude.)
+                        if ((ifl & 0x800) == 0 && (ifl & 0x8000) == 0) return;
+                        if (Scene.owner()) return;                    // SystemUI owns the scene (Scene.java) and keeps the wallpaper itself
+                        log("kg appear (old path): type=" + XposedHelpers.callMethod(info, "getType") + " flags=0x" + Integer.toHexString(ifl));
                         if (Home.g("aodwp_kgwp", 1) != 1) return;
                         android.view.SurfaceControl.Transaction ft = null;
                         for (int i = p.args.length - 1; i >= 0; i--) if (p.args[i] instanceof android.view.SurfaceControl.Transaction) { ft = (android.view.SurfaceControl.Transaction) p.args[i]; break; }
@@ -244,6 +251,9 @@ public class Hook implements IXposedHookLoadPackage {
             });
             log("kg appear wallpaper hook ok");
         } catch (Throwable t) { log("kgwp hook: " + t); }
+        // 8b) v77: SystemUI owns the whole screen-off scene (home fade + wallpaper dim + finish), see Scene.java
+        try { Scene.install(cl); } catch (Throwable t) { log("scene install: " + t); }
+        try { Scene.installDebug(cl); } catch (Throwable t) { log("scene dbg: " + t); }
 
         // 9) Debug (aodwp_dbg=1): scrim colours + light reveal amount, deduped.
         try {
@@ -383,7 +393,13 @@ public class Hook implements IXposedHookLoadPackage {
                             if (dim >= 0 && dim < 100 && !AodDim.superWallpaper()) {
                                 XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", dim / 100f);
                                 try { AodDim.set(p.thisObject, "mBehindTint", Integer.valueOf(0xff000000)); } catch (Throwable ignored) {}
-                                try { AodDim.set(p.thisObject, "mAnimationDuration", Long.valueOf(Math.max(0, Lucent.g("aodwp_aod_dim_ms", 700)))); } catch (Throwable ignored) {}
+                                long dur = Math.max(0, Lucent.g("aodwp_aod_dim_ms", 700));
+                                if (Scene.maskLive()) {   // v77: our dim layer is already at this dim: jump straight to it, then drop the layer
+                                    dur = 0;
+                                    try { AodDim.set(p.thisObject, "mAnimateChange", Boolean.FALSE); } catch (Throwable ignored) {}
+                                    Scene.handover();
+                                }
+                                try { AodDim.set(p.thisObject, "mAnimationDuration", Long.valueOf(dur)); } catch (Throwable ignored) {}
                             }
                         } catch (Throwable t) { log("scrim: " + t); }
                     }
@@ -413,9 +429,13 @@ class Home {
         try { return a.getWindow().getDecorView(); } catch (Throwable t) { return null; }
     }
 
-    static void out() {
-        View v = root(); if (v == null || hidden) return;
+    static void out() { out(false); }
+
+    /** force: SystemUI could not run the scene (no keyguard transition) -> the launcher fades itself as in v76. */
+    static void out(boolean force) {
+        View v = root(); if (v == null || (hidden && !force)) return;
         hidden = true;
+        LockFx.force = force;
         try { if (LockFx.out(v)) { Hook.log("home out (lockfx)"); return; } } catch (Throwable t) { Hook.log("lockfx: " + t); }
         try { if (HyperUnlock.on() && HyperUnlock.out(v)) { Hook.log("home out (hyper)"); return; } } catch (Throwable t) { Hook.log("hunlock out: " + t); }
         final float small = g("aodwp_home_scale", 90) / 100f;
@@ -487,7 +507,7 @@ class Home {
                         IntentFilter f = new IntentFilter(); f.addAction(ACTION_OUT); f.addAction(ACTION_IN);
                         a.registerReceiver(new BroadcastReceiver() {
                             @Override public void onReceive(Context c, Intent i) {
-                                if (ACTION_OUT.equals(i.getAction())) out(); else if (i.getBooleanExtra("drop", false)) dropIn(); else in();
+                                if (ACTION_OUT.equals(i.getAction())) { LockFx.seq = i.getBooleanExtra("seq", false) || i.hasExtra("at"); out(i.getBooleanExtra("force", false)); } else if (i.getBooleanExtra("drop", false)) dropIn(); else in();
                             }
                         }, f, Context.RECEIVER_EXPORTED);
                         Hook.log("launcher receiver ok");
@@ -854,22 +874,26 @@ class Sys {
                         final Context c = (Context) XposedHelpers.getObjectField(o, "mContext");
                         if (android.provider.Settings.Secure.getInt(c.getContentResolver(), "doze_always_on", 0) != 1) return;
                         if (g(c, "aodwp_power_seq", 1) != 1) return;
-                        final int kgMs = g(c, "aodwp_kg_ms", 370), sleepMs = g(c, "aodwp_sleep_ms", 430);
+                        final boolean own = g(c, "aodwp_lock_owner", 1) == 1;
+                        final int kgMs = g(c, "aodwp_kg_ms", own ? 20 : 370), sleepMs = g(c, "aodwp_sleep_ms", own ? 720 : 430);
                         wpKeepUntil = g(c, "aodwp_wpkeep", 1) == 1 ? android.os.SystemClock.uptimeMillis() + sleepMs + 700 : 0;
                         final Object[] args = p.args.clone();
                         android.os.Handler h = (android.os.Handler) XposedHelpers.getObjectField(o, "mHandler");
                         busy = true; busyAt = android.os.SystemClock.uptimeMillis();
                         if (g(c, "aodwp_shot", 0) == 1) send(c, Shot.ACTION_SEQ, "com.android.systemui");
-                        send(c, Home.ACTION_OUT, "com.nothing.launcher");
+                        if (own) sendAt(c, Scene.ACTION, "com.android.systemui", android.os.SystemClock.uptimeMillis());
+                        sendAt(c, Home.ACTION_OUT, "com.nothing.launcher", android.os.SystemClock.uptimeMillis());
+                        Hook.log("power press t=" + android.os.SystemClock.uptimeMillis() + " owner=" + own);
                         for (String pk : new String[]{"com.miui.miwallpaper.earth", "com.miui.miwallpaper.snowmountain", "com.miui.miwallpaper.geometry"})
                             send(c, ACTION_WP_LOCK, pk);
                         h.postDelayed(new Runnable() { public void run() {
-                            try { Wp.call(o, "lockNow", (Object) null); } catch (Throwable t) { Hook.log("lockNow: " + t); }
+                            try { Hook.log("lockNow t=" + android.os.SystemClock.uptimeMillis()); Wp.call(o, "lockNow", (Object) null); } catch (Throwable t) { Hook.log("lockNow: " + t); }
                         } }, kgMs);
                         h.postDelayed(new Runnable() { public void run() {
                             busy = false; bypass = true;
                             try {
                                 args[0] = android.os.SystemClock.uptimeMillis();
+                                Hook.log("real sleep t=" + args[0]);
                                 Wp.call(o, "sleepDefaultDisplayFromPowerButton", args);
                             } catch (Throwable t) { Hook.log("sleep: " + t); }
                             bypass = false;
@@ -907,6 +931,15 @@ class Sys {
                 Hook.log("wallpaper keep hook ok");
             } catch (Throwable t) { Hook.log("wpkeep: " + t); }
         } catch (Throwable t) { Hook.log("system hooks: " + t); }
+    }
+
+    static void sendAt(Context c, String action, String pkg, long at) {
+        try {
+            Intent i = new Intent(action).setPackage(pkg).addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("at", at);
+            Wp.call(c, "sendBroadcastAsUser", i, android.os.Process.myUserHandle());
+        } catch (Throwable t) {
+            try { c.sendBroadcast(new Intent(action).setPackage(pkg).putExtra("at", at)); } catch (Throwable ignored) {}
+        }
     }
 
     static void send(Context c, String action, String pkg) {

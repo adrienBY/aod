@@ -265,7 +265,7 @@ final class CosClock {
         float ySc = 1f, yTop, pxRange;
         Object fx; boolean fxActive;
         // v48: clean AOD pop-in after locking from home
-        boolean hasFollow, appear; long goneSeen, fadeAt;
+        boolean hasFollow, appear, slept; long goneSeen, fadeAt, sceneSeen;
         final float[] pos = new float[2];
         float hlEff = -1f; long hlT; boolean hlMov;             // v57 depth readability height
         int published = Integer.MIN_VALUE;
@@ -453,10 +453,13 @@ final class CosClock {
 
     // ---- v42 unlock stretch (driven from Hook.sendGoingAway) ----
     static volatile long unlockAt, goneAt;
+    /** v77: start (power press) of SystemUI's screen-off scene (Scene.java): the AOD clock plays its appear animation from here, while the display is still on. */
+    static volatile long sceneAt;
     static java.lang.ref.WeakReference<View> lockView;
     static final android.view.animation.PathInterpolator UNLOCK_EASE = new android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f);
     static void onUnlock() {
         goneAt = SystemClock.uptimeMillis();                     // v48: keyguard dismissed -> next appearance is a fresh one
+        sceneAt = 0;
         if (Lucent.g("aodwp_cos_clock", 1) != 1) return;
         if (Lucent.g("aodwp_cos_hclock", 0) != 1) return;       // v46: no squash/thicken on unlock unless the home clock is on
         unlockAt = SystemClock.uptimeMillis();
@@ -510,7 +513,21 @@ final class CosClock {
             s.appear = true;
             s.wake = -1f; s.wT0 = 0; s.fxActive = false; s.small = -1f; s.fadeAt = SystemClock.uptimeMillis();
         }
-        if (awake) s.appear = false;
+        // v77: SystemUI owns the screen-off scene (Scene.java): the clock appears from the power press, the display still awake
+        long sa = sceneAt; boolean hold = false;
+        if (sa != 0) {
+            long age = SystemClock.uptimeMillis() - sa;
+            if (age > 4000) sceneAt = 0;
+            else {
+                if (s.sceneSeen != sa) {
+                    s.sceneSeen = sa; s.slept = false; s.appear = true; s.goneSeen = goneAt;
+                    s.wake = -1f; s.wT0 = 0; s.fxActive = false; s.small = -1f; s.fadeAt = sa;
+                }
+                if (!awake) s.slept = true;
+                hold = !s.slept;
+            }
+        }
+        if (awake && !hold) s.appear = false;
         if (s.appear) d = 1f;
         float sm = smallT(s, normal(v));
         pose(s.draw, v, dg, d, sm, s);
