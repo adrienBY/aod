@@ -45,7 +45,25 @@ final class BigGlass {
     static int g(String k, int d) { return Lucent.g(k, d); }
     static boolean on() { return g("aodwp_bglass", 1) == 1; }
 
-    static final int IN_MS = 140, OUT_MS = 100, ENTER_MS = 120, SETTLE_MS = 120;
+    static int IN_MS = 160, OUT_MS = 100, ENTER_MS = 60, SETTLE_MS = 120;
+    /** v68: after ANY transition event or any motion of the plate's ancestors, the home screen must stay still this long
+     *  before the live blur fades back in (rapid open -> home -> open keeps it off the whole time: no toggling). */
+    static int HOLD_MS = 140;   // v71: was 380 ms (+120 enter, +200 fade) - felt slow; tunable: aodwp_bglass_hold / _in_ms
+    static long tuneAt;
+    static void tune(long now) {
+        if (now - tuneAt < 1000) return; tuneAt = now;
+        HOLD_MS = Math.max(0, g("aodwp_bglass_hold", 140)); IN_MS = Math.max(16, g("aodwp_bglass_in_ms", 160));
+    }
+    static volatile long busyT;
+    /** v73: after an unlock the plates are frosted from the first frame of the home "in" animation: during this window the
+     *  hold/debounce/fade are skipped and the live blur just follows the items' own alpha (the unlock is view-level motion). */
+    static volatile long unlockUntil;
+    static void unlocking() { unlockUntil = SystemClock.uptimeMillis() + Math.max(0, g("aodwp_bglass_unlock_ms", 1800)); }
+    /** v75: "follow" mode (default): the live blur stays on through app open/close and unlock and just tracks the home
+     *  screen's own alpha every frame (all view-level motion), instead of switching off and fading back after a hold. */
+    static boolean unlockWin(long now) { return now < unlockUntil || g("aodwp_bglass_follow", 1) == 1; }
+    /** Marks "a transition is (about to be) running / just ended": restarts the settle hold. */
+    static void busy() { busyT = SystemClock.uptimeMillis(); }
 
     // reflection (resolved once in install)
     static Field fDelegate, fSkip, fType, fBaseX, fBaseY, fSize, fScale;
@@ -75,7 +93,7 @@ final class BigGlass {
         boolean kSet; int kOx, kOy, kRad, kType; long kT; float cornerRatio = -1f; int cornerType = -1; float corner;
         Shader hlG, rimG;
         // blur gating
-        boolean aOk = true, want; float a = 1f; long clearSince; float level; long lastT; boolean blurOn;
+        boolean aOk = true, want; float a = 1f; long clearSince; float level; long lastT; boolean blurOn; float pA = -1f, pS = -1f;
         // listener bookkeeping (loop-free: compares only with its own previous observation)
         boolean obsWant, obsReady; float sentA = 1f;
         android.view.ViewTreeObserver.OnPreDrawListener pre;
@@ -119,31 +137,39 @@ final class BigGlass {
     }
 
     // ---- ancestor walk: effective alpha (0 if anything is not visible) and "strongly scaled" flag; no allocation ----
-    static float wA; static boolean wBad;
+    static float wA, wS; static boolean wBad;
     static void walk(View v) {
-        float a = 1f; boolean bad = false; Object o = v;
+        float a = 1f, sp = 1f; boolean bad = false; Object o = v;
         for (int i = 0; i < 16 && o instanceof View; i++) {
             View x = (View) o;
             if (x.getVisibility() != View.VISIBLE) { a = 0f; break; }
             a *= x.getAlpha();
             float sx = x.getScaleX(), sy = x.getScaleY();
             if (sx < 0.8f || sx > 1.3f || sy < 0.8f || sy > 1.3f) bad = true;
+            sp *= sx * sy;
             o = x.getParent();
         }
-        wA = a; wBad = bad;
+        wA = a; wS = sp; wBad = bad;
     }
 
     /** Updates the gating state of h (hysteresis on alpha, debounce timer). */
     static void eval(View v, H h, long now) {
         walk(v);
         float a = wA;
-        if (h.aOk) { if (a < 0.6f) h.aOk = false; } else if (a > 0.7f) h.aOk = true;
+        boolean ul = unlockWin(now);
+        if (ul) h.aOk = a > 0.01f;
+        else if (h.aOk) { if (a < 0.6f) h.aOk = false; } else if (a > 0.7f) h.aOk = true;
+        // any motion of the ancestors' alpha / scale (launcher fade+scale around launch, return, folder overlay) restarts the hold;
+        // a static leftover (parallax, rest offsets) does not
+        if (h.pA < 0f || Math.abs(a - h.pA) > 0.002f || Math.abs(wS - h.pS) > 0.0015f) { if (h.pA >= 0f && !ul) busyT = now; h.pA = a; h.pS = wS; }
+        boolean envWas = envNormal;
         env(now);
-        boolean want = RESUMED && !CosFolder.FADING && envNormal && h.aOk && !wBad && !blurBroken && v.isAttachedToWindow();
+        if (envWas != envNormal && !ul) busyT = now;
+        boolean want = RESUMED && !CosFolder.FADING && envNormal && h.aOk && (ul || !wBad) && !blurBroken && v.isAttachedToWindow();
         if (!want) h.clearSince = 0; else if (h.clearSince == 0) h.clearSince = now;
         h.want = want; h.a = a;
     }
-    static boolean ready(H h, long now) { return h.want && now - h.clearSince >= ENTER_MS; }
+    static boolean ready(H h, long now) { tune(now); if (h.want && unlockWin(now)) return true; return h.want && now - h.clearSince >= ENTER_MS && now - busyT >= HOLD_MS; }
 
     /** Redraw the plate when its gating changes (ancestor changes don't redraw children). Only compares with its own last
      *  observation, so it can never loop even if the plate is not drawn (off-screen page etc.). */
@@ -179,6 +205,9 @@ final class BigGlass {
                 h.level = 0f; h.lastT = 0; h.clearSince = 0;
                 try { if (h.st[0] != null && h.blurOn) h.st[0].blur.setAlpha(0); } catch (Throwable ignored) {}
                 h.blurOn = false;
+                // v71: drop the blur drawable: after an app was on top its SurfaceFlinger blur region can go dead while
+                // the drawable still punches its hole -> plates looked clear. A fresh one is made on the next live draw.
+                h.st[0] = null;
                 View v = e.getKey(); if (v != null && invalidate) v.invalidate();
             }
         } catch (Throwable ignored) {}
@@ -210,16 +239,40 @@ final class BigGlass {
             if (la != null) {
                 XposedBridge.hookAllMethods(la, "onResume", new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
-                        try { LA = new WeakReference<>(p.thisObject); RESUMED = true; killAll(true); } catch (Throwable ignored) {}
+                        try { LA = new WeakReference<>(p.thisObject); RESUMED = true; if (!unlockWin(SystemClock.uptimeMillis())) busy(); killAll(true); } catch (Throwable ignored) {}
                     }
                 });
                 XC_MethodHook off = new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        try { RESUMED = false; killAll(true); } catch (Throwable ignored) {}
+                        try { RESUMED = false; busy(); killAll(true); } catch (Throwable ignored) {}
                     }
                 };
                 XposedBridge.hookAllMethods(la, "onPause", off);
                 XposedBridge.hookAllMethods(la, "onStop", off);
+                // transition starts: the blur must already be fading out on the first frame of the launcher's own fade/scale
+                XC_MethodHook start = new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) { try { busy(); } catch (Throwable ignored) {} }
+                };
+                XposedBridge.hookAllMethods(la, "startActivitySafely", start);
+                XposedBridge.hookAllMethods(la, "onNewIntent", start);
+                XposedBridge.hookAllMethods(la, "onStateSetStart", start);
+                XposedBridge.hookAllMethods(la, "onStateSetEnd", new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) { try { busy(); } catch (Throwable ignored) {} }
+                });
+            }
+            // flyer lifecycle: start and end of every app open / close animation (restarts the settle hold)
+            Class<?> fiv = XposedHelpers.findClassIfExists("com.android.launcher3.views.FloatingIconView", cl);
+            if (fiv != null) {
+                XC_MethodHook b0 = new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) { try { busy(); } catch (Throwable ignored) {} }
+                };
+                XC_MethodHook b1 = new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) { try { busy(); } catch (Throwable ignored) {} }
+                };
+                XposedBridge.hookAllMethods(fiv, "getFloatingIconView", b0);
+                XposedBridge.hookAllMethods(fiv, "onAnimationStart", b0);
+                XposedBridge.hookAllMethods(fiv, "onAnimationEnd", b1);
+                XposedBridge.hookAllMethods(fiv, "fastFinish", b1);
             }
             Hook.log("bglass hooked");
         } catch (Throwable t) { Hook.log("bglass install: " + t); }
@@ -265,18 +318,25 @@ final class BigGlass {
         float a = h.a;
         if (a <= 0f) return true;
         // the view system already applies ancestor alpha to what we draw; only while CosFolder fades home do we follow it
-        float ta = CosFolder.FADING ? a : 1f;
+        // v68: the plate's own paint (tint, rim, shadow, highlight) is ALWAYS drawn at full strength and left to the view system:
+        // it is in the same layer as the icons on it, so it can never jump in alpha relative to them. Only the live blur (a hole
+        // that ignores ancestor alpha) emulates it, below.
+        final float ta = 1f;
 
         // ---- blur level: 0 = fallback tint only, 1 = live blur; eased over IN_MS / OUT_MS ----
         float tgt = ready(h, now) ? 1f : 0f;
         if (!RESUMED) { h.level = 0f; h.lastT = 0; }
+        else if (tgt == 1f && unlockWin(now)) { h.level = 1f; h.lastT = 0; }    // unlock: frosted at once, alpha follows the items
         else if (h.level != tgt) {
             long dt = h.lastT == 0 ? 16 : Math.min(50, now - h.lastT);
             h.lastT = now;
             if (tgt > h.level) h.level = Math.min(1f, h.level + dt / (float) IN_MS);
             else h.level = Math.max(0f, h.level - dt / (float) OUT_MS);
         } else h.lastT = 0;
-        if (h.level != tgt || (h.want && tgt == 0f)) v.postInvalidateOnAnimation();
+        if (h.want && tgt == 0f) {                        // waiting for the hold to expire: re-check, no busy loop
+            long rem = Math.max(ENTER_MS - (now - h.clearSince), HOLD_MS - (now - busyT));
+            v.postInvalidateDelayed(Math.max(8L, Math.min(rem, 60L)));
+        } else if (h.level != tgt) v.postInvalidateOnAnimation();
 
         // 1) soft gray drop shadow, outside the plate only (cached bitmap)
         if (cSh > 0 && !shadowBroken) {

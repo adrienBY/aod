@@ -19,8 +19,10 @@ import android.view.View;
  *  - light wrap: a little of that blurred wallpaper bleeds onto the digit edges
  *  - light direction: the bright part of the wallpaper brightens the digits (and their rims) on its side,
  *    and a soft shadow falls on the other side
- * A tiny wallpaper capture (screen/16) is taken ~10x/s awake (every 1.5 s on AOD) on a background thread; the GPU
- * crossfades between the last two captures, so live wallpapers change the light smoothly.
+ * Settings: aodwp_clock_scene_src 0 = WallpaperManager when possible (default), 1 = always capture.
+ * Cheap by design: a plain image wallpaper is read once from WallpaperManager (no capture); a live one is captured at
+ * screen/16 at most once per second (every 4 s on AOD), on a background thread, never while anything animates, and the
+ * worker sleeps when the clock stops drawing. The GPU crossfades (0.4 s) between the last two snapshots.
  */
 final class SceneLight {
     static final String LIGHT =
@@ -80,34 +82,64 @@ final class SceneLight {
     }
     static volatile Snap cur, prev;
     static volatile float cx = -1f, cy = -1f;     // clock centre on screen (from the last draw)
+    static volatile long busyUntil;               // set by the clock while anything animates: no capture then
+    static volatile long lastDraw;                // the worker sleeps when the clock has not drawn for a while
+    static volatile RuntimeShader shaderRdy;      // compiled on the worker, used on the draw thread
     static java.lang.ref.WeakReference<View> view;
     static Handler h;
     static volatile boolean running;
     static int[] lastSig;
+    static final long FADE_MS = 400;              // crossfade between two snapshots (then no more redraws)
+    static final long IDLE_STOP_MS = 5000;
+
+    // static wallpaper source (WallpaperManager): analysed once per wallpaper id, no capture at all
+    static int wpId = -2; static long wpRecheck; static boolean wpFailLogged;
 
     // smoothed values on the draw thread
     static float sx, sy, sl, sr = 1f, sg = 1f, sb = 1f; static long sT; static boolean sInit;
-    static RuntimeShader shader;
-    static final Matrix MX = new Matrix();
+    static final Matrix MXA = new Matrix(), MXB = new Matrix();
 
     static void request(View v) {
-        view = new java.lang.ref.WeakReference<>(v);
+        View o = view == null ? null : view.get();
+        if (o != v) view = new java.lang.ref.WeakReference<>(v);
+        lastDraw = SystemClock.uptimeMillis();
         if (running) return;
-        if (h == null) { HandlerThread t = new HandlerThread("aodwp-scenelight"); t.start(); h = new Handler(t.getLooper()); }
+        if (h == null) {
+            HandlerThread t = new HandlerThread("aodwp-scenelight", android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            t.start(); h = new Handler(t.getLooper());
+        }
         running = true;
         h.post(TICK);
     }
 
+    /** True while something moves (unlock, wake/AOD transition, drop): capturing then would steal frame time. */
+    static boolean busy(long now) {
+        return now < busyUntil || now - CosClock.goneAt < 2500 || FpDrop.active
+            || HyperUnlock.inActive || HyperUnlock.pendingIn;
+    }
+
     static final Runnable TICK = new Runnable() { public void run() {
-        View v = view == null ? null : view.get();
-        if (v == null || !on() || !v.isAttachedToWindow()) { running = false; return; }
-        boolean awake = Clock.interactive(v);
-        long delay = awake ? Math.max(33, g("aodwp_clock_scene_ms", 100)) : 1500;
+        long delay = 1000;
         try {
-            if (v.isShown()) {
+            View v = view == null ? null : view.get();
+            long now = SystemClock.uptimeMillis();
+            if (v == null || !on() || !v.isAttachedToWindow() || now - lastDraw > IDLE_STOP_MS) { running = false; return; }
+            if (shaderRdy == null) {
+                try { shaderRdy = new RuntimeShader(LIGHT); }
+                catch (Throwable t) { dead = true; Hook.log("scene light shader: " + t); running = false; return; }
+            }
+            boolean awake = Clock.interactive(v);
+            delay = awake ? Math.max(1000, g("aodwp_clock_scene_ms", 1000)) : 4000;
+            if (busy(now)) delay = 300;
+            else if (v.isShown()) {
                 DisplayMetrics dm = v.getResources().getDisplayMetrics();
                 int k = Math.max(4, g("aodwp_clock_scene_scale", 16));
-                Bitmap fr = Clock.captureScaled(new Rect(0, 0, dm.widthPixels, dm.heightPixels), 1f / k);
+                Bitmap fr = null;
+                if (g("aodwp_clock_scene_src", 0) == 0 && (wpId != -2 || now >= wpRecheck)) {      // image wallpaper: cheap, once per id
+                    fr = wallpaperFrame(v, dm, k);
+                    if (wpId == -2) wpRecheck = now + 30000;
+                }
+                if (fr == null && wpId == -2) fr = Clock.captureScaled(new Rect(0, 0, dm.widthPixels, dm.heightPixels), 1f / k);
                 if (fr != null) {
                     Snap s = analyse(fr, dm);
                     fr.recycle();
@@ -115,16 +147,67 @@ final class SceneLight {
                         prev = cur == null ? s : cur; cur = s;
                         v.postInvalidateOnAnimation();
                     }
-                } else delay = Math.max(delay, 1000);
+                } else if (wpId == -2) delay = Math.max(delay, 2000);
+                else delay = 5000;                                              // wallpaper unchanged
             }
-        } catch (Throwable t) { Hook.log("scene light: " + t); delay = 2000; }
-        h.postDelayed(this, delay);
+        } catch (Throwable t) { Hook.log("scene light: " + t); delay = 3000; }
+        try { h.postDelayed(this, delay); } catch (Throwable t) { running = false; }
     }};
+
+    /**
+     * Frame from the WallpaperManager bitmap when the wallpaper is a plain image (no capture needed).
+     * Returns null when the wallpaper is live / unreadable (wpId stays -2: use the screen capture) or unchanged.
+     */
+    static Bitmap wallpaperFrame(View v, DisplayMetrics dm, int k) {
+        try {
+            android.app.WallpaperManager wm = (android.app.WallpaperManager) v.getContext().getSystemService(android.content.Context.WALLPAPER_SERVICE);
+            if (wm == null || wm.getWallpaperInfo() != null) { wpId = -2; return null; }
+            int flag = android.app.WallpaperManager.FLAG_LOCK;
+            int id = wm.getWallpaperId(flag);
+            if (id <= 0) { flag = android.app.WallpaperManager.FLAG_SYSTEM; id = wm.getWallpaperId(flag); }
+            
+            if (id <= 0) { wpId = -2; return null; }
+            if (id == wpId) return null;
+            int tw = Math.max(1, dm.widthPixels / k), th = Math.max(1, dm.heightPixels / k);
+            android.os.ParcelFileDescriptor pfd = wm.getWallpaperFile(flag);
+            if (pfd == null) { wpId = -2; return null; }
+            Bitmap src;
+            try {
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, o);
+                int ss = 1;
+                while (o.outWidth / (ss * 2) >= tw * 2 && o.outHeight / (ss * 2) >= th * 2) ss *= 2;
+                o = new android.graphics.BitmapFactory.Options();
+                o.inSampleSize = ss;
+                src = android.graphics.BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, o);
+            } finally { try { pfd.close(); } catch (Throwable ignored) {} }
+            if (src == null) { wpId = -2; return null; }
+            // centre-crop to the screen aspect, like the lock screen shows it
+            float sc = Math.max(tw / (float) src.getWidth(), th / (float) src.getHeight());
+            Bitmap out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(out);
+            Matrix m = new Matrix();
+            m.setScale(sc, sc);
+            m.postTranslate((tw - src.getWidth() * sc) / 2f, (th - src.getHeight() * sc) / 2f);
+            c.drawBitmap(src, m, new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
+            src.recycle();
+            wpId = id; lastSig = null;
+            return out;
+        } catch (Throwable t) {
+            if (!wpFailLogged) { wpFailLogged = true; Hook.log("scene light wallpaper source: " + t + " (using capture)"); }
+            wpId = -2;
+            return null;
+        }
+    }
+
+    static int[] bufPx, bufLum, bufTmp; static final int[] HIST = new int[256];
 
     /** Blurs the capture and finds where the light comes from. Returns null when nothing changed. */
     static Snap analyse(Bitmap fr, DisplayMetrics dm) {
         int w = fr.getWidth(), hh = fr.getHeight(), n = w * hh;
-        int[] px = new int[n];
+        if (bufPx == null || bufPx.length != n) { bufPx = new int[n]; bufLum = new int[n]; bufTmp = new int[n]; }
+        int[] px = bufPx;
         fr.getPixels(px, 0, w, 0, 0, w, hh);
         // change check on a coarse signature (skip identical frames: no redraw on a still wallpaper)
         int[] sig = new int[48];
@@ -137,7 +220,7 @@ final class SceneLight {
         }
         lastSig = sig;
         // light: luminance-weighted centroid of the brightest ~8% of the wallpaper
-        int[] hist = new int[256]; int[] lum = new int[n]; long sum = 0;
+        int[] hist = HIST; java.util.Arrays.fill(hist, 0); int[] lum = bufLum; long sum = 0;
         for (int i = 0; i < n; i++) { int c = px[i];
             int l = (54 * ((c >> 16) & 255) + 183 * ((c >> 8) & 255) + 19 * (c & 255)) >> 8;
             lum[i] = l; hist[l]++; sum += l; }
@@ -177,7 +260,7 @@ final class SceneLight {
     }
 
     static void blur(int[] px, int w, int h, int r) {
-        int[] t = new int[px.length];
+        int[] t = bufTmp;
         for (int pass = 0; pass < 2; pass++) {
             int[] src = pass == 0 ? px : t, dst = pass == 0 ? t : px;
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
@@ -199,13 +282,13 @@ final class SceneLight {
     static RuntimeShader effect(View v, float nl, float nt, float[] pos, float[] box) {
         if (!on()) return null;
         request(v);
+        RuntimeShader r = shaderRdy;
         Snap a = prev, b = cur;
-        if (b == null) return null;
+        if (r == null || b == null) return null;
         if (a == null) a = b;
         float dp = v.getResources().getDisplayMetrics().density;
         long now = SystemClock.uptimeMillis();
-        float iv = Math.max(33, g("aodwp_clock_scene_ms", 100));
-        float mt = Math.min(1f, (now - b.at) / (iv * 1.2f));
+        float mt = Math.min(1f, (now - b.at) / (float) FADE_MS);
         // smooth the light parameters (no jumps when the bright spot changes)
         float k = sInit ? 1f - (float) Math.exp(-Math.max(0, now - sT) / 250f) : 1f;
         sInit = true; sT = now;
@@ -213,13 +296,8 @@ final class SceneLight {
         sr += (b.lr - sr) * k; sg += (b.lg - sg) * k; sb += (b.lb - sb) * k;
         float ll = (float) Math.hypot(sx, sy);
         float lx = ll > 1e-3f ? sx / ll : 0f, ly = ll > 1e-3f ? sy / ll : -1f;
-        if (shader == null) {
-            try { shader = new RuntimeShader(LIGHT); }
-            catch (Throwable t) { dead = true; Hook.log("scene light shader: " + t); return null; }
-        }
-        RuntimeShader r = shader;
-        r.setInputShader("bgA", local(a, nl + pos[0], nt + pos[1], new Matrix()));
-        r.setInputShader("bgB", local(b, nl + pos[0], nt + pos[1], new Matrix()));
+        r.setInputShader("bgA", local(a, nl + pos[0], nt + pos[1], MXA));
+        r.setInputShader("bgB", local(b, nl + pos[0], nt + pos[1], MXB));
         r.setFloatUniform("mixT", mt);
         float dir = g("aodwp_clock_scene_dir", 60) / 100f;
         r.setFloatUniform("ldir", lx, ly);

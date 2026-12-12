@@ -90,9 +90,14 @@ class CosUnlock {
         v.getLocationOnScreen(l);
         return l[0] < sw && l[0] + v.getWidth() > 0 && l[1] < sh && l[1] + v.getHeight() > 0;
     }
+    private static final java.util.HashMap<String, Method> CNT = new java.util.HashMap<>();
     private static int cnt(Object o, String m, int def) {
-        try { Method mm = o.getClass().getMethod(m); return ((Number) mm.invoke(o)).intValue(); }
-        catch (Throwable t) { return def; }
+        try {
+            String key = o.getClass().getName() + "#" + m;
+            Method mm = CNT.get(key);
+            if (mm == null) { mm = o.getClass().getMethod(m); CNT.put(key, mm); }
+            return ((Number) mm.invoke(o)).intValue();
+        } catch (Throwable t) { return def; }
     }
     private static float dist(float px, float py, float x0, float x1, float y0, float y1) {
         if (px >= x0 && px <= x1 && py >= y0 && py <= y1) return 0f;
@@ -233,7 +238,8 @@ class CosUnlock {
             final boolean[] started = {false};
             final Runnable go = new Runnable() { public void run() {
                 if (started[0]) return; started[0] = true; HyperUnlock.pendingIn = false;
-                start();
+                try { start(); }
+                catch (Throwable t) { Hook.log("cosunlock start: " + t); HyperUnlock.inActive = false; try { cancel(); } catch (Throwable e) { } }   // never leave the home hidden
             }};
             if (root.hasWindowFocus()) { go.run(); return true; }
             final android.view.ViewTreeObserver.OnWindowFocusChangeListener[] l = new android.view.ViewTreeObserver.OnWindowFocusChangeListener[1];
@@ -241,7 +247,7 @@ class CosUnlock {
                 @Override public void onWindowFocusChanged(boolean has) {
                     if (!has) return;
                     try { root.getViewTreeObserver().removeOnWindowFocusChangeListener(l[0]); } catch (Throwable ignored) { }
-                    go.run();
+                    go.run();                                   // go never throws
                 }
             };
             root.getViewTreeObserver().addOnWindowFocusChangeListener(l[0]);
@@ -264,7 +270,7 @@ class CosUnlock {
         va.setDuration(TOTAL_MS);
         va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override public void onAnimationUpdate(ValueAnimator a) {
-                try { frame((Float) a.getAnimatedValue()); } catch (Throwable e) { Hook.log("cosunlock tick: " + e); }
+                try { frame(a.getAnimatedFraction() * TOTAL_MS); } catch (Throwable e) { Hook.log("cosunlock tick: " + e); }
             }
         });
         va.addListener(new AnimatorListenerAdapter() {

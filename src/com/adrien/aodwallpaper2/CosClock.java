@@ -107,6 +107,7 @@ final class CosClock {
     private final Matrix mx = new Matrix();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Shader sMain, sRed;
+    private float gt, gb; private boolean built;
     // last inputs
     private int kD = -1, kW, kH, kTop, kBot, kRed;
     private float kSize, kDot, kAnchor, kAlign, kY, kTrack;
@@ -179,9 +180,9 @@ final class CosClock {
                 bounds.offset(0f, dy);
             }
         }
-        float gt = bounds.top, gb = Math.max(bounds.bottom, gt + 1f);
-        sMain = new LinearGradient(0, gt, 0, gb, colTop, colBot, Shader.TileMode.CLAMP);
-        sRed = new LinearGradient(0, gt, 0, gb, colRed, shade(colRed, 0.80f), Shader.TileMode.CLAMP);
+        gt = bounds.top; gb = Math.max(bounds.bottom, gt + 1f);
+        sMain = sRed = null;                            // gradients are made lazily: ClockFx draws with its own shaders
+        built = true;
         return true;
     }
 
@@ -191,16 +192,22 @@ final class CosClock {
     int colRed() { return kRed; }
     /** Same as draw() with other fill shaders (ClockFx). */
     void drawWith(Canvas cv, float aMain, float aRed, Shader main, Shader red) {
-        Shader m0 = sMain, r0 = sRed;
-        if (m0 == null) return;
-        sMain = main; sRed = red;
+        if (!built) return;
         fill.setDither(true);
-        try { draw(cv, aMain, aRed); } finally { sMain = m0; sRed = r0; }
+        drawShaders(cv, aMain, aRed, main, red);
     }
 
     /** alphaMain for digits 2-4 and the dot, alphaRed for the first (accent) digit. */
     void draw(Canvas cv, float alphaMain, float alphaRed) {
-        if (sMain == null) return;
+        if (!built) return;
+        if (sMain == null) {
+            sMain = new LinearGradient(0, gt, 0, gb, kTop, kBot, Shader.TileMode.CLAMP);
+            sRed = new LinearGradient(0, gt, 0, gb, kRed, shade(kRed, 0.80f), Shader.TileMode.CLAMP);
+        }
+        drawShaders(cv, alphaMain, alphaRed, sMain, sRed);
+    }
+
+    private void drawShaders(Canvas cv, float alphaMain, float alphaRed, Shader sMain, Shader sRed) {
         int a = Math.round(255 * Math.max(0f, Math.min(1f, alphaMain)));
         int ar = Math.round(255 * Math.max(0f, Math.min(1f, alphaRed)));
         fill.setColor(0xFF000000);
@@ -305,13 +312,24 @@ final class CosClock {
         }
         if (!s.hasFollow) return;
         MD.set(s.follow); MD.preTranslate(s.pos[0], s.pos[1]);
-        java.util.Calendar cal = java.util.Calendar.getInstance();
-        int mod = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+        int mod = minuteOfDay();
         float dp = v.getResources().getDisplayMetrics().density;
         MD.postTranslate(((mod * 7) % 9 - 4) * Lucent.g("aodwp_cos_clock_burn", 10) / 10f * dp * d, 0f);
         if (!MM.invert(MI)) return;
         MI.preConcat(MD);
         if (!MI.isIdentity()) cv.concat(MI);
+    }
+
+    // minute of day, refreshed every 5 s (a Calendar per frame was a steady allocation during AOD/doze animations)
+    private static final java.util.Calendar CAL = java.util.Calendar.getInstance();
+    private static long modAt = -100000; private static int modV;
+    static int minuteOfDay() {
+        long now = SystemClock.uptimeMillis();
+        if (now - modAt > 5000) {
+            modAt = now; CAL.setTimeInMillis(System.currentTimeMillis());
+            modV = CAL.get(java.util.Calendar.HOUR_OF_DAY) * 60 + CAL.get(java.util.Calendar.MINUTE);
+        }
+        return modV;
     }
 
     static float alphaChain(View v) {
@@ -443,7 +461,7 @@ final class CosClock {
         if (Lucent.g("aodwp_cos_hclock", 0) != 1) return;       // v46: no squash/thicken on unlock unless the home clock is on
         unlockAt = SystemClock.uptimeMillis();
         final View v = lockView == null ? null : lockView.get();
-        if (v != null) v.post(new Runnable() { public void run() { v.postInvalidateOnAnimation(); } });
+        if (v != null) try { v.post(new Runnable() { public void run() { v.postInvalidateOnAnimation(); } }); } catch (Throwable t) { Hook.log("cos unlock post: " + t); }
     }
     /** 0 = lock pose, 1 = home pose. Resets itself once the keyguard is long gone. */
     static float unlockT() {
@@ -467,12 +485,22 @@ final class CosClock {
         if (Clock.bg != null) Clock.bg.post(r); else new Thread(r).start();
     }
 
-    static boolean normal(View v) { return !Boolean.FALSE.equals(Clock.fv(v, "normalSize")); }
+    private static java.lang.reflect.Field fNormal; private static boolean fNormalTried;
+    /** NTClockView.normalSize (reflection cached: this runs every frame and every layout). */
+    static boolean normal(View v) {
+        try {
+            if (fNormal == null && !fNormalTried && Clock.base != null) {
+                fNormalTried = true;
+                fNormal = Clock.base.getDeclaredField("normalSize"); fNormal.setAccessible(true);
+            }
+            return fNormal == null || !Boolean.FALSE.equals(fNormal.get(v));
+        } catch (Throwable t) { return true; }
+    }
 
     /** NTClockView.onDraw replacement body (inside the depth-mask layer when that is on). */
     static void drawLock(View v, Canvas cv, int[] dg, float d) {
         St s = st(v);
-        lockView = new java.lang.ref.WeakReference<>(v);
+        if (lockView == null || lockView.get() != v) lockView = new java.lang.ref.WeakReference<>(v);
         // v48: first draw after the keyguard was dismissed (e.g. locking from home): show the AOD clock directly in its
         // final pose/place - no lock->AOD shrink, no glow, no keyguard slide - until the screen is woken.
         boolean awake = Clock.interactive(v);
@@ -490,23 +518,43 @@ final class CosClock {
         float u = unlockT();
         float aMain = lerp(alpha, Lucent.g("aodwp_cos_hclock_alpha", 150) / 255f, u);
         float aRed = lerp(alpha, Lucent.g("aodwp_cos_hclock_red_alpha", 215) / 255f, u);
+        float grow = 1f;                                           // v71: AOD clock grows in from slightly larger (lock implode)
         if (s.fadeAt != 0) {                                       // v49: soft fade-in when the AOD clock appears after home
-            float t = (SystemClock.uptimeMillis() - s.fadeAt - Lucent.g("aodwp_cos_clock_fadein_delay", 0))
-                    / (float) Math.max(1, Lucent.g("aodwp_cos_clock_fadein_ms", 550));
+            // v76: OxygenOS 16 PanoramicScreenOffAnimFromUnlock: 60 ms delay, then alpha 0->1 on the 320 spring and scale
+            // 1.10 -> 0.95 on the soft 110 spring, 700 ms (we end at our own size: start 1.10/0.95 = 116 %).
+            boolean oos = Lucent.g("aodwp_lockfx", 1) == 1 && Lucent.g("aodwp_lockfx_style", 1) == 1;
+            float t = (SystemClock.uptimeMillis() - s.fadeAt - Lucent.g("aodwp_cos_clock_fadein_delay", oos ? 60 : 0))
+                    / (float) Math.max(1, Lucent.g("aodwp_cos_clock_fadein_ms", oos ? 700 : 550));
             if (t >= 1f) s.fadeAt = 0;
-            else { float f = sstep(t); aMain *= f; aRed *= f; }
+            else if (oos) {
+                float tc = Math.max(0f, t);
+                float f = OSpring.ALPHA.getInterpolation(tc); aMain *= f; aRed *= f;
+                float g0 = Lucent.g("aodwp_lockfx_clock_scale", 116) / 100f;
+                grow = g0 + (1f - g0) * OSpring.SCALE.getInterpolation(tc);
+            } else {
+                float f = sstep(t); aMain *= f; aRed *= f;
+                if (Lucent.g("aodwp_lockfx", 1) == 1) {
+                    float tc = Math.max(0f, t), k = 1f - tc;
+                    grow = 1f + (Lucent.g("aodwp_lockfx_clock_scale", 112) / 100f - 1f) * k * k * k;
+                }
+            }
         }
         // v52: depth mode - the clock goes behind the wallpaper subject as it stretches from AOD to lock
         float dep = 0f;
         try { dep = DepthClock.amount(v, s.wake, u, awake); } catch (Throwable t) { dep = 0f; }
         int layer = dep > 0.002f ? cv.saveLayer(null, null) : -1;
         int save = cv.save();
-        pin(v, cv, s, d);
-        if (Math.abs(s.ySc - 1f) > 0.0005f) cv.scale(1f, s.ySc, 0f, s.yTop);
-        if (!ClockFx.draw(v, cv, s, aMain, aRed, d, s.pxRange)) s.draw.draw(cv, aMain, aRed);
-        cv.restoreToCount(save);
+        try {                                                      // never leave the canvas stack unbalanced
+            pin(v, cv, s, d);
+            if (grow != 1f) cv.scale(grow, grow, s.draw.bounds.centerX(), s.draw.bounds.centerY());
+            if (Math.abs(s.ySc - 1f) > 0.0005f) cv.scale(1f, s.ySc, 0f, s.yTop);
+            if (!ClockFx.draw(v, cv, s, aMain, aRed, d, s.pxRange)) s.draw.draw(cv, aMain, aRed);
+        } finally { cv.restoreToCount(save); }
         if (layer >= 0) { try { DepthClock.cut(v, cv, dep); } catch (Throwable ignored) {} cv.restoreToCount(layer); }
-        if (s.animating || s.wAnim || s.fxActive || s.fadeAt != 0 || s.hlMov || (unlockAt != 0 && u < 1f)) v.postInvalidateOnAnimation();
+        if (s.animating || s.wAnim || s.fxActive || s.fadeAt != 0 || s.hlMov || (unlockAt != 0 && u < 1f)) {
+            SceneLight.busyUntil = SystemClock.uptimeMillis() + 500;
+            v.postInvalidateOnAnimation();
+        }
         if (!loggedLock) { loggedLock = true;
             Hook.log("cos clock: view base " + (int) s.pos[0] + "," + (int) s.pos[1] + " w=" + v.getWidth()
                 + " clock " + s.draw.bounds.toShortString() + " doze=" + d + " small=" + sm); }

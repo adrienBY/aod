@@ -156,6 +156,14 @@ final class CosFolder {
                         } catch (Throwable t) { Hook.log("cosf stop: " + t); }
                     }
                 };
+                m += XposedBridge.hookAllMethods(la, "onResume", new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        try {
+                            Panel c = cur;
+                            if (c != null && c.act == p.thisObject && c.showing) c.hold(700);
+                        } catch (Throwable t) { Hook.log("cosf resume: " + t); }
+                    }
+                }).size();
                 m += XposedBridge.hookAllMethods(la, "onStop", gone).size();
                 m += XposedBridge.hookAllMethods(la, "onDestroy", gone).size();
                 try {
@@ -297,6 +305,10 @@ final class CosFolder {
         // instead of a BackgroundBlurDrawable: that one is a hole in the window that erased the home screen under it.
         static Method mGetSc, mSetBbr; static boolean bbrBroken;
         android.view.SurfaceControl sc; int scR = -1;
+        static android.view.SurfaceControl.Transaction TX;           // reused (UI thread only); apply() clears it
+        static final Object[] ARGS = new Object[2];
+        static final Integer[] INTS = new Integer[600];
+        static { for (int i = 0; i < INTS.length; i++) INTS[i] = i; }
         Bg(Context c) { super(c); }
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
@@ -315,12 +327,18 @@ final class CosFolder {
                 }
                 if (sc == null || !sc.isValid()) { sc = null; return false; }
                 if (mSetBbr == null) mSetBbr = android.view.SurfaceControl.Transaction.class.getMethod("setBackgroundBlurRadius", android.view.SurfaceControl.class, int.class);
-                android.view.SurfaceControl.Transaction t = new android.view.SurfaceControl.Transaction();
-                mSetBbr.invoke(t, sc, px);
-                t.apply();
+                if (TX == null) TX = new android.view.SurfaceControl.Transaction();
+                ARGS[0] = sc; ARGS[1] = px >= 0 && px < INTS.length ? INTS[px] : Integer.valueOf(px);
+                mSetBbr.invoke(TX, ARGS);
+                ARGS[0] = null;
+                TX.apply();
                 scR = px;
                 return true;
             } catch (Throwable t) { bbrBroken = true; Hook.log("cosf winblur: " + t); return false; }
+        }
+        /** Window blur back to 0 right now (every exit path of the panel). */
+        void off() {
+            try { r = -1; a = -1; if (scR != 0) winBlur(0); } catch (Throwable ignored) {}
         }
         void set(float p) {
             int nr = Math.round(p * maxR), na = Math.round(p * 255);
@@ -450,6 +468,7 @@ final class CosFolder {
         float downX, downY, baseScroll; boolean drag, tap; int slop; VelocityTracker vt;
         final Rect tmp = new Rect();
         int fixTries;
+        long holdNs;                                  // keep the home fade/scale asserted until this frame time (launcher return anim fights it)
         final Runnable relayout = new Runnable() { @Override public void run() { requestLayout(); } };
 
         final Choreographer.FrameCallback frame = new Choreographer.FrameCallback() {
@@ -541,6 +560,17 @@ final class CosFolder {
             return null;
         }
 
+        /** Undo a stock FloatingIconView hide (setIconVisible(false)) left on a reused cell icon. */
+        static void showIcon(View v) {
+            try {
+                if (v == null || HyperIcons.fVis == null || !HyperIcons.fVis.getDeclaringClass().isInstance(v)) return;
+                if (HyperIcons.fVis.getBoolean(v)) return;
+                if (HyperIcons.mSetProps != null) HyperIcons.mSetProps.invoke(null, v, Boolean.TRUE);
+                else v.getClass().getMethod("setIconVisible", boolean.class).invoke(v, Boolean.TRUE);
+                v.invalidate();
+            } catch (Throwable ignored) {}
+        }
+
         /** Real launcher icon (folder_application BubbleTextView): theming, dots, click + launch transition stay stock. */
         boolean bindItem(Cell c, Object item) {
             c.info = item;
@@ -623,7 +653,11 @@ final class CosFolder {
                 rv = new View[count]; ra = new float[count]; bx = new float[count]; by = new float[count]; bz = new float[count];
                 rok = new boolean[count]; rhid = new boolean[count];
             }
-            for (int i = 0; i < count; i++) bindItem(cells[i], list.get(i));
+            for (int i = 0; i < count; i++) {
+                bindItem(cells[i], list.get(i));
+                showIcon(cells[i].label != null ? cells[i].label : cells[i].fb);   // a previous launch may have left it hidden
+                HyperIcons.warm(list.get(i), iconPx);                               // glyph + tile ready before the first frame
+            }
             place();
         }
 
@@ -685,6 +719,7 @@ final class CosFolder {
         }
 
         boolean show(View icon, ArrayList<Object> list, String name) {
+            restoreWs(); restoreReal();                                   // nothing of a previous session may stay hidden / faded
             this.icon = icon;
             int w = dl.getWidth(), h = dl.getHeight();
             metrics(w, h);
@@ -701,12 +736,12 @@ final class CosFolder {
             durScale = 1f;
             try { durScale = ValueAnimator.getDurationScale(); } catch (Throwable ignored) {}
             showing = true; closing = false; drag = false;
-            iconA0 = icon.getAlpha(); lastFi = -1f; lastP = -1f;
+            iconA0 = icon.getAlpha(); if (iconA0 < 0.05f) iconA0 = 1f; lastFi = -1f; lastP = -1f; holdNs = 0;
             cfgOpen();
             sBg.snap(0); sIt.snap(0); sFa.snap(0);
             saveWs();
             snapshotGlass();
-            FADING = true;
+            FADING = true; BigGlass.busy();
             cur = this;
             if (getParent() != dl) {
                 if (getParent() instanceof ViewGroup) ((ViewGroup) getParent()).removeView(this);
@@ -769,6 +804,10 @@ final class CosFolder {
                 if (dup) continue;
                 float[] s = ws[wn];
                 s[0] = v.getAlpha(); s[1] = v.getScaleX(); s[2] = v.getScaleY(); s[3] = v.getPivotX(); s[4] = v.getPivotY();
+                // opened while the launcher's own app-return fade/scale was still running: restore the rest state, not that frame
+                if (s[0] >= 0.05f && s[0] < 1f) s[0] = 1f;
+                if (s[1] > 0.85f && s[1] < 1.15f && Math.abs(s[1] - 1f) > 0.0005f && s[1] < 0.995f) s[1] = 1f;
+                if (s[2] > 0.85f && s[2] < 1.15f && Math.abs(s[2] - 1f) > 0.0005f && s[2] < 0.995f) s[2] = 1f;
                 wp[wn] = Build.VERSION.SDK_INT >= 28 && v.isPivotSet();
                 wl[wn] = v.getLayerType();
                 v.getLocationInWindow(l);
@@ -866,7 +905,7 @@ final class CosFolder {
                     if (idx < 0) { while (order < count && rok[order]) order++; if (order < count) idx = order; }
                     order++;
                     if (idx < 0) continue;
-                    rv[idx] = ch; ra[idx] = ch.getAlpha(); bx[idx] = cx; by[idx] = cy; bz[idx] = w; rok[idx] = true; rhid[idx] = false;
+                    rv[idx] = ch; ra[idx] = ch.getAlpha() < 0.05f ? 1f : ch.getAlpha(); bx[idx] = cx; by[idx] = cy; bz[idx] = w; rok[idx] = true; rhid[idx] = false;
                 }
                 if (!moreOk) { mx = plate.centerX(); my = plate.centerY(); mz = plate.width() * 0.15f; }
             } catch (Throwable t) { Hook.log("cosf captureBig: " + t); }
@@ -972,8 +1011,10 @@ final class CosFolder {
             dt /= durScale;
             boolean a = sBg.step(dt), b = sIt.step(dt), c = sFa.step(dt), d = sPg.step(dt);
             apply(false);
-            if (a || b || c || d) Choreographer.getInstance().postFrameCallback(frame);
-            else { running = false; if (closing) closeNow(true); }
+            boolean hold = holdNs != 0 && now < holdNs && showing;
+            if (hold) enforceWs();
+            if (a || b || c || d || hold) Choreographer.getInstance().postFrameCallback(frame);
+            else { running = false; holdNs = 0; if (closing) closeNow(true); }
         }
 
         void apply(boolean force) {
@@ -992,13 +1033,17 @@ final class CosFolder {
             float ta = closing ? clamp01((p - 0.5f) * 2f) : p;               // header: open .40, close fast (.15)
             title.setAlpha(ta); dots.setAlpha(ta);
             float fa = clamp01(sFa.x), txt = clamp01((q - 0.5f) * 2f);       // TEXT_DELAY_PERCENT 0.5
+            // the plate the flyers start from / land on is scaled with the workspace (about the screen centre): follow it
+            float wk = wn > 0 ? 1f - (1f - wsScale) * p : 1f, cx0 = W / 2f, cy0 = H / 2f;
             for (int i = 0; i < count; i++) {
                 Cell c = cells[i];
                 if (i / per == page) {
-                    float s = ss[i] + (1f - ss[i]) * q;
+                    float ssi = ss[i], sxi = sx[i], syi = sy[i];
+                    if (pv[i] || isBig) { ssi *= wk; sxi = cx0 + (sxi - cx0) * wk; syi = cy0 + (syi - cy0) * wk; }
+                    float s = ssi + (1f - ssi) * q;
                     if (s < 0.02f) s = 0.02f;
-                    c.setTranslationX((sx[i] - ex[i]) * (1f - q));
-                    c.setTranslationY((sy[i] - ey[i]) * (1f - q));
+                    c.setTranslationX((sxi - ex[i]) * (1f - q));
+                    c.setTranslationY((syi - ey[i]) * (1f - q));
                     c.setScaleX(s); c.setScaleY(s);
                     if (rok[i]) {
                         // real tile hidden while its flyer flies; handed back (flyer off) once the flyer has landed
@@ -1017,8 +1062,29 @@ final class CosFolder {
             lastP = p;
         }
 
+        /** Re-assert the home fade/scale if something else (the launcher's return animation) wrote them. */
+        void enforceWs() {
+            float p = clamp01(sBg.x), a = 1f - p, s = 1f - (1f - wsScale) * p;
+            for (int j = 0; j < wn; j++) {
+                View v = wv[j]; float[] o = ws[j];
+                if (v == null) continue;
+                if (v.getAlpha() != o[0] * a) v.setAlpha(o[0] * a);
+                if (v.getScaleX() != o[1] * s) v.setScaleX(o[1] * s);
+                if (v.getScaleY() != o[2] * s) v.setScaleY(o[2] * s);
+            }
+        }
+
+        /** Keep asserting the state for ms (launcher resumed from an app launched out of this overlay). */
+        void hold(long ms) {
+            if (!showing) return;
+            holdNs = System.nanoTime() + ms * 1000000L;
+            apply(true);
+            if (!running) { running = true; lastNs = 0; Choreographer.getInstance().postFrameCallback(frame); }
+        }
+
         void close(boolean anim) {
             if (!showing) return;
+            if (needStart) { closeNow(true); return; }          // never laid out / started: nothing to animate back
             if (!anim || durScale <= 0f) { closeNow(true); return; }
             if (closing) return;
             closing = true;
@@ -1041,12 +1107,15 @@ final class CosFolder {
             showing = false; closing = false; drag = false; needStart = false;
             if (vt != null) { vt.recycle(); vt = null; }
             unregBack();
+            holdNs = 0;
             restoreWs();
             restoreReal();
             if (icon != null) { icon.setAlpha(iconA0); icon.invalidate(); }
+            bg.off();                                            // window blur radius back to 0 whatever happens next
             ViewParent vp = getParent();
             if (vp instanceof ViewGroup) ((ViewGroup) vp).removeView(this);
-            FADING = false;
+            bg.off();
+            FADING = false; BigGlass.busy();
             for (int j = 0; j < glassN; j++) { Drawable gd = glass[j]; if (gd != null) gd.invalidateSelf(); glass[j] = null; }
             glassN = 0;
             if (cur == this) cur = null;

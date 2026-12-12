@@ -374,6 +374,17 @@ public class Hook implements IXposedHookLoadPackage {
                             if (!"AOD".equals(((Enum<?>) p.thisObject).name())) return;
                             float f = XposedHelpers.getFloatField(p.thisObject, "mFrontAlpha");
                             if (f != 0f) { log("AOD front scrim " + f + " -> 0"); XposedHelpers.setFloatField(p.thisObject, "mFrontAlpha", 0f); }
+                            // v74: locking from an unlocked screen: no momentary black blank of the display (the black flash)
+                            if (Lucent.g("aodwp_noblank_sleep", 1) == 1) {
+                                try { if (XposedHelpers.getBooleanField(p.thisObject, "mBlankScreen")) { XposedHelpers.setBooleanField(p.thisObject, "mBlankScreen", false); log("no blank: -> AOD"); } } catch (Throwable ignored) {}
+                            }
+                            // v74: non-super wallpapers just DIM on the AOD (stock puts an opaque black behind-scrim over them)
+                            int dim = Lucent.g("aodwp_aod_dim", 50);
+                            if (dim >= 0 && dim < 100 && !AodDim.superWallpaper()) {
+                                XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", dim / 100f);
+                                try { AodDim.set(p.thisObject, "mBehindTint", Integer.valueOf(0xff000000)); } catch (Throwable ignored) {}
+                                try { AodDim.set(p.thisObject, "mAnimationDuration", Long.valueOf(Math.max(0, Lucent.g("aodwp_aod_dim_ms", 700)))); } catch (Throwable ignored) {}
+                            }
                         } catch (Throwable t) { log("scrim: " + t); }
                     }
                 });
@@ -392,11 +403,9 @@ class Home {
     static boolean hidden;
     static long inAt;
 
-    static int g(String k, int d) {
-        Activity a = ref == null ? null : ref.get();
-        if (a == null) return d;
-        try { return android.provider.Settings.Global.getInt(a.getContentResolver(), k, d); } catch (Throwable t) { return d; }
-    }
+    // Cached (1 s) through Lucent.g: called per scroll frame from the launcher, and from SystemUI hooks
+    // (where Home.ref is null: the old direct read always returned the default there, so those keys were dead).
+    static int g(String k, int d) { return Lucent.g(k, d); }
 
     static View root() {
         Activity a = ref == null ? null : ref.get();
@@ -407,6 +416,7 @@ class Home {
     static void out() {
         View v = root(); if (v == null || hidden) return;
         hidden = true;
+        try { if (LockFx.out(v)) { Hook.log("home out (lockfx)"); return; } } catch (Throwable t) { Hook.log("lockfx: " + t); }
         try { if (HyperUnlock.on() && HyperUnlock.out(v)) { Hook.log("home out (hyper)"); return; } } catch (Throwable t) { Hook.log("hunlock out: " + t); }
         final float small = g("aodwp_home_scale", 90) / 100f;
         v.animate().cancel();
@@ -418,6 +428,8 @@ class Home {
 
     static void in() {
         View v = root(); if (v == null) return;
+        LockFx.reset();
+        try { BigGlass.unlocking(); } catch (Throwable t) { }
         inAt = android.os.SystemClock.uptimeMillis();
         hidden = false;
         try { if (HyperUnlock.on() && HyperUnlock.in(v)) { Hook.log("home in (hyper)"); Lucent.animStart("home in", g("aodwp_lucent_delay", 2600)); return; } } catch (Throwable t) { Hook.log("hunlock in: " + t); }
@@ -434,6 +446,8 @@ class Home {
     /** v37: SystemUI's liquid drop is revealing home: show it at rest at once (the drop is the animation). */
     static void dropIn() {
         View v = root(); if (v == null) return;
+        LockFx.reset();
+        try { BigGlass.unlocking(); } catch (Throwable t) { }
         inAt = android.os.SystemClock.uptimeMillis();
         hidden = false;
         try { HyperUnlock.instant(); } catch (Throwable t) { Hook.log("hunlock instant: " + t); }
@@ -446,6 +460,7 @@ class Home {
     static void restoreIfStuck() {
         View v = root(); if (v == null) return;
         if (hidden) { in(); return; }
+        if (LockFx.active) LockFx.reset();
         if (v.getAlpha() >= 1f) return;
         if (android.os.SystemClock.uptimeMillis() - inAt < 1500) return;
         Hook.log("home restore (no unlock signal)");
@@ -499,7 +514,7 @@ class Wp {
     static Runnable pendingAod, deferred;
     static Object engine;
     static long holdUntil, lockAnimUntil, earlyAodUntil, offT;
-    static float ema; static android.os.Handler offH;
+    static float ema; static android.os.Handler offH; static int sendErr;
     static volatile String pendingRefresh;
     static void flushRefresh(Object w) {
         String r = pendingRefresh; if (r == null) return; pendingRefresh = null;
@@ -581,21 +596,44 @@ class Wp {
         } catch (Throwable t) { Hook.log("lockFromDesk: " + t); }
     }
 
-    static Object call(Object o, String name, Object... args) {
-        for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) {
-            for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
-                if (m.getName().equals(name) && m.getParameterTypes().length == args.length) {
-                    try { m.setAccessible(true); return m.invoke(o, args); }
-                    catch (Throwable t) { throw new RuntimeException(name + ": " + t); }
+    // Reflection cache: class -> name -> methods indexed by arg count (first match up the hierarchy, as before).
+    private static final java.util.HashMap<Class<?>, java.util.HashMap<String, java.lang.reflect.Method[]>> MC = new java.util.HashMap<>();
+    private static java.lang.reflect.Method findM(Class<?> k0, String name, int n) {
+        synchronized (MC) {
+            java.util.HashMap<String, java.lang.reflect.Method[]> byName = MC.get(k0);
+            if (byName == null) { byName = new java.util.HashMap<>(); MC.put(k0, byName); }
+            java.lang.reflect.Method[] arr = byName.get(name);
+            if (n < 8 && arr != null && arr[n] != null) return arr[n];
+            for (Class<?> c = k0; c != null; c = c.getSuperclass()) {
+                for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
+                    if (m.getName().equals(name) && m.getParameterTypes().length == n) {
+                        try { m.setAccessible(true); } catch (Throwable ignored) {}
+                        if (n < 8) { if (arr == null) { arr = new java.lang.reflect.Method[8]; byName.put(name, arr); } arr[n] = m; }
+                        return m;
+                    }
                 }
             }
         }
-        throw new RuntimeException("no method " + name + " in " + o.getClass());
+        return null;
     }
 
+    static Object call(Object o, String name, Object... args) {
+        java.lang.reflect.Method m = findM(o.getClass(), name, args.length);
+        if (m == null) throw new RuntimeException("no method " + name + " in " + o.getClass());
+        try { return m.invoke(o, args); }
+        catch (Throwable t) { throw new RuntimeException(name + ": " + t); }
+    }
+
+    // Read on every Offset_ message (one per scroll frame): cached 1 s, never a Settings read on the hot path.
+    private static final java.util.HashMap<String, long[]> WG = new java.util.HashMap<>();
     static int wpg(Object w, String k, int d) {
-        try { return android.provider.Settings.Global.getInt(((Context) Wp.call(w, "getApplicationContext")).getContentResolver(), k, d); }
+        long now = android.os.SystemClock.uptimeMillis();
+        synchronized (WG) { long[] e = WG.get(k); if (e != null && e[2] == d && now - e[1] < 1000) return (int) e[0]; }
+        int v;
+        try { v = android.provider.Settings.Global.getInt(((Context) Wp.call(w, "getApplicationContext")).getContentResolver(), k, d); }
         catch (Throwable t) { return d; }
+        synchronized (WG) { long[] e = WG.get(k); if (e == null) WG.put(k, new long[]{v, now, d}); else { e[0] = v; e[1] = now; e[2] = d; } }
+        return v;
     }
 
     static int lockMs(Context c) {
@@ -620,6 +658,9 @@ class Wp {
             });
             XposedBridge.hookAllMethods(sw, "sendUnityMessage", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(final MethodHookParam p) {
+                    try { onSend(p); } catch (Throwable t) { if (sendErr++ < 3) Hook.log("sendUnity hook: " + t); }
+                }
+                private void onSend(final MethodHookParam p) {
                     if (resending || p.args.length != 1 || !(p.args[0] instanceof String)) return;
                     final String m = (String) p.args[0];
                     if (m.startsWith("Offset_")) {
@@ -633,7 +674,7 @@ class Wp {
                                 ema = (now - offT > 200) ? out : ema + (out - ema) * 0.35f;
                                 final float target = out;
                                 out = out + (out - ema) * lead / 100f;
-                                if (offH == null) offH = new android.os.Handler(android.os.Looper.myLooper());
+                                if (offH == null) offH = new android.os.Handler(android.os.Looper.getMainLooper());
                                 offH.removeCallbacksAndMessages(null);
                                 offH.postDelayed(new Runnable() { public void run() { ema = target; resending = true;
                                     try { call(w, "sendUnityMessage", "Offset_" + (Math.round((target + Fx.tilt) * 10f) / 10f)); } catch (Throwable ignored) {}
@@ -704,7 +745,8 @@ class Wp {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
                         try {
                             if (p.thisObject != engine || p.args.length < 1) return;
-                            if (Boolean.TRUE.equals(p.args[0])) {
+                            Fx.vis = Boolean.TRUE.equals(p.args[0]);
+                            if (Fx.vis) {
                                 ((android.os.Handler) XposedHelpers.getObjectField(XposedHelpers.getObjectField(p.thisObject, "this$0"), "mHandler"))
                                     .postDelayed(new Runnable() { public void run() { Fx.startTilt(); } }, 400);
                             } else { Fx.leavingDesk(); Fx.stopTilt(); }
@@ -714,10 +756,12 @@ class Wp {
                 XposedBridge.hookAllMethods(eng, "onCommand", grab);
                 XposedBridge.hookAllMethods(eng, "onCommand", new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        Object a = p.args.length > 0 ? p.args[0] : null;
-                        if (!(a instanceof String) || !((String) a).startsWith(Fx.CMD + "Zoom")) return;
-                        if (p.thisObject == engine) Fx.zoom(((String) a).substring(Fx.CMD.length()));
-                        p.setResult(null);
+                        try {
+                            Object a = p.args.length > 0 ? p.args[0] : null;
+                            if (!(a instanceof String) || !((String) a).startsWith(Fx.CMD + "Zoom")) return;
+                            if (p.thisObject == engine) Fx.zoom(((String) a).substring(Fx.CMD.length()));
+                            p.setResult(null);
+                        } catch (Throwable t) { Hook.log("wp onCommand: " + t); }
                     }
                 });
                 XposedBridge.hookAllMethods(eng, "onGoingToSleep", new XC_MethodHook() {
@@ -758,7 +802,7 @@ class Wp {
                 XposedBridge.hookAllMethods(eng, "goToAodState", holdAod("goToAodState"));
                 XposedBridge.hookAllMethods(sw, "gotoAod", holdAod("gotoAod"));
                 XposedBridge.hookAllMethods(eng, "onAmbientModeChanged", new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam p) { if (pendingAod != null) p.setResult(null); }
+                    @Override protected void beforeHookedMethod(MethodHookParam p) { try { if (pendingAod != null) p.setResult(null); } catch (Throwable ignored) {} }
                 });
                 XposedBridge.hookAllMethods(eng, "onWakeUp", new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
@@ -789,6 +833,7 @@ class Wp {
 class Sys {
     static final String ACTION_WP_LOCK = "fr.adrien.aodwp.WP_LOCK";
     static boolean done, bypass, busy;
+    static long busyAt;                       // watchdog: a stuck "busy" would swallow every power press
     static volatile long wpKeepUntil;
 
     static int g(Context c, String k, int d) {
@@ -804,7 +849,7 @@ class Sys {
                     if (bypass) return;
                     try {
                         final Object o = p.thisObject;
-                        if (busy) { p.setResult(Boolean.TRUE); return; }
+                        if (busy && android.os.SystemClock.uptimeMillis() - busyAt < 3000) { p.setResult(Boolean.TRUE); return; }
                         if ((Boolean) Wp.call(o, "isKeyguardShowing")) return;
                         final Context c = (Context) XposedHelpers.getObjectField(o, "mContext");
                         if (android.provider.Settings.Secure.getInt(c.getContentResolver(), "doze_always_on", 0) != 1) return;
@@ -813,7 +858,7 @@ class Sys {
                         wpKeepUntil = g(c, "aodwp_wpkeep", 1) == 1 ? android.os.SystemClock.uptimeMillis() + sleepMs + 700 : 0;
                         final Object[] args = p.args.clone();
                         android.os.Handler h = (android.os.Handler) XposedHelpers.getObjectField(o, "mHandler");
-                        busy = true;
+                        busy = true; busyAt = android.os.SystemClock.uptimeMillis();
                         if (g(c, "aodwp_shot", 0) == 1) send(c, Shot.ACTION_SEQ, "com.android.systemui");
                         send(c, Home.ACTION_OUT, "com.nothing.launcher");
                         for (String pk : new String[]{"com.miui.miwallpaper.earth", "com.miui.miwallpaper.snowmountain", "com.miui.miwallpaper.geometry"})
@@ -841,18 +886,22 @@ class Sys {
                 Class<?> wwt = XposedHelpers.findClass("com.android.server.wm.WallpaperWindowToken", cl);
                 XposedBridge.hookAllMethods(wwt, "setVisible", new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        if (p.args.length == 1 && Boolean.FALSE.equals(p.args[0]) && android.os.SystemClock.uptimeMillis() < wpKeepUntil) {
-                            p.setResult(null);
-                            Hook.log("kept wallpaper client-visible (power seq)");
-                        }
+                        try {
+                            if (p.args.length == 1 && Boolean.FALSE.equals(p.args[0]) && android.os.SystemClock.uptimeMillis() < wpKeepUntil) {
+                                p.setResult(null);
+                                Hook.log("kept wallpaper client-visible (power seq)");
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 });
                 XposedBridge.hookAllMethods(wwt, "commitVisibility", new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        if (p.args.length == 1 && Boolean.FALSE.equals(p.args[0]) && android.os.SystemClock.uptimeMillis() < wpKeepUntil) {
-                            p.setResult(null);
-                            Hook.log("kept wallpaper visible (power seq)");
-                        }
+                        try {
+                            if (p.args.length == 1 && Boolean.FALSE.equals(p.args[0]) && android.os.SystemClock.uptimeMillis() < wpKeepUntil) {
+                                p.setResult(null);
+                                Hook.log("kept wallpaper visible (power seq)");
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 });
                 Hook.log("wallpaper keep hook ok");
@@ -987,7 +1036,7 @@ class Lucent {
         Context c = ctx(); if (c == null) return d;
         int v;
         try { v = Settings.Global.getInt(c.getContentResolver(), k, d); } catch (Throwable t) { return d; }
-        synchronized (GC) { GC.put(k, new long[]{v, now, d}); }
+        synchronized (GC) { long[] e = GC.get(k); if (e == null) GC.put(k, new long[]{v, now, d}); else { e[0] = v; e[1] = now; e[2] = d; } }
         return v;
     }
 
@@ -2008,7 +2057,8 @@ class Fx {
 
     // ---------- wallpaper side ----------
     static Object w; static boolean zoomed;
-    static float base = 50f, tilt, lastSent = -999f; static long lastT, lastSendT;
+    static float base = 50f, tilt, lastSent = -999f; static long lastT, lastSendT, lastChk;
+    static volatile boolean vis = true;     // wallpaper engine visible (false = screen off / covered: no sensor)
     static android.hardware.SensorManager sm; static android.hardware.SensorEventListener lis;
     static java.lang.reflect.Method sendM;
 
@@ -2064,18 +2114,19 @@ class Fx {
     static float withTilt(float pageOut) { base = pageOut; return pageOut + tilt; }
 
     static void startTilt() {
-        if (lis != null || w == null || gi("aodwp_tilt", 1) != 1 || !lockScr()) return;
+        if (lis != null || w == null || !vis || gi("aodwp_tilt", 1) != 1 || !lockScr()) return;
         try {
             sm = (android.hardware.SensorManager) ((Context) w).getSystemService(Context.SENSOR_SERVICE);
             android.hardware.Sensor gy = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE);
             if (gy == null) return;
             final float k = gi("aodwp_tilt_pct", 100) / 100f, tau = Math.max(200, gi("aodwp_tilt_tau", 1400)) / 1000f, lim = gi("aodwp_tilt_max", 12);
-            tilt = 0; lastT = 0;
+            tilt = 0; lastT = 0; lastChk = 0;
             lis = new android.hardware.SensorEventListener() {
                 public void onAccuracyChanged(android.hardware.Sensor s, int a) {}
                 public void onSensorChanged(android.hardware.SensorEvent e) {
-                    if (!lockScr()) { stopTilt(); return; }
-                    long t = e.timestamp; if (lastT == 0) { lastT = t; return; }
+                    long t = e.timestamp;
+                    // state check (reflection) only every ~0.5 s, not on each sensor event
+                    if (t - lastChk > 500000000L || lastChk == 0) { lastChk = t; if (!vis || !lockScr()) { stopTilt(); return; } } if (lastT == 0) { lastT = t; return; }
                     float dt = Math.min(0.1f, (t - lastT) / 1e9f); lastT = t;
                     // leaky integration of the turn rate (y = turning the phone left/right, z = twisting it):
                     // the globe follows the motion, then eases back to the page position on its own.
@@ -2102,5 +2153,30 @@ class Fx {
         if (Math.abs(tilt) > 0.05f) { tilt = 0; send("Offset_" + (Math.round(base * 10f) / 10f)); }
         tilt = 0;
         Hook.log("fx tilt off");
+    }
+}
+
+
+/** v74 (SystemUI): is the current wallpaper a MIUI "super" wallpaper (which dims itself for the AOD)? Cached 2 s. */
+final class AodDim {
+    static long at; static boolean sup;
+    static boolean superWallpaper() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - at < 2000 && at != 0) return sup;
+        at = now;
+        try {
+            Context c = (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
+            android.app.WallpaperInfo wi = c == null ? null : android.app.WallpaperManager.getInstance(c).getWallpaperInfo();
+            sup = wi != null && wi.getPackageName() != null && wi.getPackageName().startsWith("com.miui.miwallpaper");
+        } catch (Throwable t) { sup = true; }   // unknown -> keep the old behaviour
+        return sup;
+    }
+    /** Sets a field (int / long / float...) declared on o's class or a superclass. */
+    static void set(Object o, String name, Object val) throws Exception {
+        for (Class<?> k = o.getClass(); k != null; k = k.getSuperclass()) {
+            try { java.lang.reflect.Field f = k.getDeclaredField(name); f.setAccessible(true); f.set(o, val); return; }
+            catch (NoSuchFieldException e) { }
+        }
+        throw new NoSuchFieldException(name);
     }
 }

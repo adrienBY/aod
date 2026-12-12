@@ -54,6 +54,8 @@ final class ClockFx {
     static final class Fx {
         RenderNode content, glow, raw;
         boolean warm; float lastR = -1f;
+        RenderEffect lastEff, smearEff;                      // last effect set on the node / cached smear effect
+        float sTop = Float.NaN, sHgt, sLen, sCa;             // inputs of smearEff (rebuilt only when they change)
         RuntimeShader fillMain, fillRed, smear;
     }
 
@@ -141,14 +143,22 @@ final class ClockFx {
         boolean warm = f.warm;
         RenderEffect eff = null;
         if (len > 0.75f || !warm) {
-            f.smear.setFloatUniform("top", b.top - ct);
-            f.smear.setFloatUniform("hgt", b.height());
-            f.smear.setFloatUniform("len", len > 0.75f ? len : 0f);
-            f.smear.setFloatUniform("ca", len > 0.75f ? Math.signum(vel) * len * Lucent.g("aodwp_cos_clock_chroma", 30) / 100f : 0f);
-            eff = RenderEffect.createRuntimeShaderEffect(f.smear, "content");
+            float sl = len > 0.75f ? len : 0f;
+            float sc = len > 0.75f ? Math.signum(vel) * len * Lucent.g("aodwp_cos_clock_chroma", 30) / 100f : 0f;
+            float st = b.top - ct, sh = b.height();
+            if (f.smearEff == null || st != f.sTop || sh != f.sHgt || sl != f.sLen || sc != f.sCa) {
+                f.smear.setFloatUniform("top", st);
+                f.smear.setFloatUniform("hgt", sh);
+                f.smear.setFloatUniform("len", sl);
+                f.smear.setFloatUniform("ca", sc);
+                f.smearEff = RenderEffect.createRuntimeShaderEffect(f.smear, "content");
+                f.sTop = st; f.sHgt = sh; f.sLen = sl; f.sCa = sc;
+            }
+            eff = f.smearEff;
         }
         if (scene) {                                              // v59: wallpaper lights the digits
             SceneLight.cx = s.pos[0] + b.centerX(); SceneLight.cy = s.pos[1] + b.centerY();
+            if (s.fxActive || s.wAnim || s.animating) SceneLight.busyUntil = now + 500;   // no capture while it moves
             BOXN[0] = b.left - cl; BOXN[1] = b.top - ct; BOXN[2] = b.right - cl; BOXN[3] = b.bottom - ct;
             RuntimeShader ls = null;
             try { ls = SceneLight.effect(v, cl, ct, s.pos, BOXN); } catch (Throwable e) { Hook.log("scene light fx: " + e); }
@@ -157,7 +167,7 @@ final class ClockFx {
                 eff = eff == null ? le : RenderEffect.createChainEffect(le, eff);
             }
         }
-        cn.setRenderEffect(eff);
+        if (eff != f.lastEff) { cn.setRenderEffect(eff); f.lastEff = eff; }   // identity: skip redundant node dirtying
 
         // ---- bloom under the digits: quarter-resolution blur (cheap), drawn scaled up
         if (glowA > 0.005f || !warm) {

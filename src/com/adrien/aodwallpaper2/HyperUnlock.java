@@ -28,6 +28,7 @@ class HyperUnlock {
     private static float camDis;
     private static float blurPx;
     private static boolean fx = true;
+    private static final int[] LOC = new int[2];
     private static final PosScratch S = new PosScratch();
 
     private static class PosScratch { float tx, ty, sc; }
@@ -74,7 +75,7 @@ class HyperUnlock {
     }
 
     private static boolean onScreen(View v) {
-        int[] l = new int[2];
+        int[] l = LOC;
         v.getLocationOnScreen(l);
         return l[0] < sw && l[0] + v.getWidth() > 0 && l[1] < sh && l[1] + v.getHeight() > 0;
     }
@@ -86,11 +87,19 @@ class HyperUnlock {
         setBlur(v, 0);
     }
 
+    // blur effects are immutable and shared: one per 6 px step instead of one per item per step
+    private static final RenderEffect[] BLUR = new RenderEffect[64];
     private static void setBlur(View v, int r) {
         if (!fx) return;
         try {
-            if (r > 0) v.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP));
-            else v.setRenderEffect(null);
+            if (r <= 0) { v.setRenderEffect(null); return; }
+            int k = r / 6;
+            RenderEffect e = k > 0 && k < BLUR.length ? BLUR[k] : null;
+            if (e == null) {
+                e = RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP);
+                if (k > 0 && k < BLUR.length) BLUR[k] = e;
+            }
+            v.setRenderEffect(e);
         } catch (Throwable t) { fx = false; }
     }
 
@@ -268,7 +277,8 @@ class HyperUnlock {
             pendingIn = true;
             final Runnable go = new Runnable() { public void run() {
                 if (started[0]) return; started[0] = true; pendingIn = false;
-                HyperUnlock.run(fd, fw, fms, extra, true);
+                try { HyperUnlock.run(fd, fw, fms, extra, true); }
+                catch (Throwable t) { Hook.log("hunlock go: " + t); try { cancel(); resetAll(); } catch (Throwable e) { } }   // never leave items hidden
             }};
             if (root.hasWindowFocus()) go.run();
             else {
@@ -277,13 +287,13 @@ class HyperUnlock {
                     @Override public void onWindowFocusChanged(boolean has) {
                         if (!has) return;
                         try { fr.getViewTreeObserver().removeOnWindowFocusChangeListener(l[0]); } catch (Throwable ignored) {}
-                        go.run();
+                        try { go.run(); } catch (Throwable t) { Hook.log("hunlock focus: " + t); }
                     }
                 };
                 root.getViewTreeObserver().addOnWindowFocusChangeListener(l[0]);
                 root.postDelayed(new Runnable() { public void run() {     // safety: never leave items hidden
                     try { fr.getViewTreeObserver().removeOnWindowFocusChangeListener(l[0]); } catch (Throwable ignored) {}
-                    go.run();
+                    try { go.run(); } catch (Throwable t) { Hook.log("hunlock timeout: " + t); }
                 }}, Lucent.g("aodwp_hu_focus_timeout", 1500));
             }
             return true;
@@ -309,8 +319,10 @@ class HyperUnlock {
             va.setInterpolator(new android.view.animation.PathInterpolator(0.33f, 0f, 0.67f, 1f));
             va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
                 @Override public void onAnimationUpdate(ValueAnimator x) {
-                    float f = (Float) x.getAnimatedValue();
-                    for (int i = 0; i < its.size(); i++) its.get(i).setAlpha(f);
+                    try {
+                        float f = 1f - x.getAnimatedFraction();              // ofFloat(1, 0) through the interpolator
+                        for (int i = 0; i < its.size(); i++) its.get(i).setAlpha(f);
+                    } catch (Throwable e) { Hook.log("hunlock out tick: " + e); }
                 }
             });
             va.addListener(new AnimatorListenerAdapter() {

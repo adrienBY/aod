@@ -12,6 +12,7 @@ import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
@@ -81,7 +82,12 @@ class HyperIcons {
         sFill = Lucent.g("aodwp_cos_icon_fill", 60);       // read here once a second, not on every icon draw
     }
 
-    /** Our composed ColorOS tile for a BubbleTextView, as a drawable the size of its icon bounds (null = stock). */
+    /**
+     * v68: the launch/return flyer (FloatingIconView) gets a TileDrawable that draws the very same cached tile bitmap as the
+     * home icon (no bitmap is composed or allocated at launch time). Below ~1x it draws the 1:1 tile (pixel identical to
+     * the home icon), above that a 2x pre-rendered copy so the tile and glyph stay sharp while it grows.
+     * Returns null (stock icon) only when no tile exists yet and none can be made.
+     */
     static Drawable floatDrawable(View v, Method gIcon) throws Throwable {
         if (v == null || sOn != 1 || sCos != 1) return null;
         if (fDisplay == null || !fDisplay.getDeclaringClass().isInstance(v)) return null;
@@ -89,18 +95,144 @@ class HyperIcons {
         if (!(ic instanceof Drawable)) return null;
         Drawable d = (Drawable) ic;
         Entry e = E.get(d);
-        if (e == null || e.cos == null) return null;
+        if (e == null) return null;
         Rect b = d.getBounds();
         int w = b.width(), h = b.height();
+        if (w <= 0 || h <= 0) { w = e.bw; h = e.bh; }
         if (w <= 0 || h <= 0) return null;
-        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        new Canvas(out).drawBitmap(e.cos, (w - e.cos.getWidth()) / 2f, (h - e.cos.getHeight()) / 2f, CP);
-        return new android.graphics.drawable.BitmapDrawable(v.getResources(), out);
+        Tile t = e.tile;
+        int sg = sig();
+        if (t == null || e.cosFor == null || e.cosFor != e.glyph || e.cosSig != sg) {
+            Bitmap g = e.glyph;
+            if (g == null) return null;
+            t = tileFor(g, tileS(Math.min(w, h)), sg, true);     // rare: never drawn yet -> composed here once
+        }
+        return t == null ? null : new TileDrawable(t, w, h);
     }
     static java.util.function.Supplier<Drawable> supplier(final Drawable fd) {
         return new java.util.function.Supplier<Drawable>() {
             public Drawable get() { return fd.getConstantState() != null ? fd.getConstantState().newDrawable() : fd; }
         };
+    }
+
+    /** A composed tile (+shadow pad) at one size; hi = same tile rendered at 2x (async, LRU bounded). */
+    static final class Tile {
+        final Bitmap lo; final int s, pad;
+        volatile Bitmap hi; volatile boolean hiAsked;
+        Tile(Bitmap lo, int s, int pad) { this.lo = lo; this.s = s; this.pad = pad; }
+    }
+
+    /** Draws a Tile scaled with its bounds (bw x bh = the home icon bounds the tile was made for). Zero allocation per frame. */
+    static final class TileDrawable extends Drawable {
+        final Tile t; final int bw, bh;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        final RectF dst = new RectF();
+        int alpha = 255;
+        TileDrawable(Tile t, int bw, int bh) { this.t = t; this.bw = bw; this.bh = bh; }
+        @Override public void draw(Canvas c) {
+            try {
+                Rect b = getBounds();
+                if (b.isEmpty()) return;
+                float kx = b.width() / (float) bw, ky = b.height() / (float) bh;
+                Bitmap src = t.lo;
+                if (Math.max(kx, ky) > 1.02f) { Bitmap hi = t.hi; if (hi != null) src = hi; }
+                float dw = t.lo.getWidth() * kx, dh = t.lo.getHeight() * ky, cx = b.exactCenterX(), cy = b.exactCenterY();
+                dst.set(cx - dw / 2f, cy - dh / 2f, cx + dw / 2f, cy + dh / 2f);
+                p.setAlpha(alpha);
+                c.drawBitmap(src, null, dst, p);
+            } catch (Throwable ignored) {}
+        }
+        @Override public void setAlpha(int a) { alpha = a; invalidateSelf(); }
+        @Override public int getAlpha() { return alpha; }
+        @Override public void setColorFilter(android.graphics.ColorFilter cf) { p.setColorFilter(cf); invalidateSelf(); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        @Override public ConstantState getConstantState() {
+            return new ConstantState() {
+                @Override public Drawable newDrawable() { return new TileDrawable(t, bw, bh); }
+                @Override public int getChangingConfigurations() { return 0; }
+            };
+        }
+    }
+
+    static int sig() { return (sRadius * 31 + sGlyph) * 31 + sTint; }
+    static int tileS(int minBound) { float half = minBound * (sSize / 100f) * 0.5f; return Math.max(8, Math.round(half * 2f)); }
+
+    static final WeakHashMap<Bitmap, java.util.ArrayList<Tile>> TILES = new WeakHashMap<>();   // glyph -> its tiles (few sizes)
+    static final java.util.LinkedHashMap<Tile, Boolean> HI = new java.util.LinkedHashMap<Tile, Boolean>(64, 0.75f, false) {
+        @Override protected boolean removeEldestEntry(Map.Entry<Tile, Boolean> eldest) {
+            if (size() > 40) { eldest.getKey().hi = null; eldest.getKey().hiAsked = false; return true; }
+            return false;
+        }
+    };
+
+    /** The tile of glyph g at size s: shared by every icon (home, folder, overlay, flyer) with that glyph and size. */
+    static Tile tileFor(Bitmap g, int s, int sg, boolean wantHi) {
+        Tile t = null;
+        synchronized (TILES) {
+            java.util.ArrayList<Tile> l = TILES.get(g);
+            if (l != null) for (int i = 0; i < l.size(); i++) { Tile x = l.get(i); if (x.s == s && sigOf(x) == sg) { t = x; break; } }
+        }
+        if (t == null) {
+            int pad = Math.max(2, Math.round(s * 0.07f));
+            Bitmap lo = composeCos(g, s, pad);
+            if (lo == null) return null;
+            t = new Tile(lo, s, pad);
+            SIG.put(t, sg);
+            synchronized (TILES) {
+                java.util.ArrayList<Tile> l = TILES.get(g);
+                if (l == null) { l = new java.util.ArrayList<>(); TILES.put(g, l); }
+                if (l.size() >= 4) l.remove(0);
+                l.add(t);
+            }
+        }
+        if (wantHi && !t.hiAsked && s <= 260) { t.hiAsked = true; hiAsync(t, g); }
+        return t;
+    }
+    static final java.util.Map<Tile, Integer> SIG = java.util.Collections.synchronizedMap(new WeakHashMap<Tile, Integer>());
+    static int sigOf(Tile t) { Integer i = SIG.get(t); return i == null ? 0 : i; }
+
+    static void hiAsync(final Tile t, final Bitmap g) {
+        EX.execute(new Runnable() { public void run() {
+            try {
+                Bitmap hi = composeCos(g, t.s * 2, t.pad * 2);
+                if (hi == null) return;
+                synchronized (HI) { HI.put(t, Boolean.TRUE); }
+                t.hi = hi;
+            } catch (Throwable x) { err("hi", x); }
+        }});
+    }
+
+    // ---- pre-warm: glyph + tile for an item before it is ever drawn / animated ----
+    static final java.util.HashSet<String> INFLIGHT = new java.util.HashSet<>();
+    static Field fIconSizeF; static boolean iconSizeTried;
+    /** Loads the glyph of item tag and renders its tile for icons of boundsPx (0 = glyph only) in the background. */
+    static void warm(Object tag, int boundsPx) {
+        try {
+            if (sOn != 1 || sCos != 1 || tag == null) return;
+            final String key = keyOf(tag, sFill);
+            if (key == null) return;
+            final ComponentName cn = kcn; final UserHandle user = kuser;
+            final int s = boundsPx > 0 ? tileS(boundsPx) : 0, sg = sig();
+            Object[] hit;
+            synchronized (CACHE) { hit = CACHE.get(key); }
+            if (hit != null && (hit[0] == NONE || s == 0)) return;
+            final String fk = key + "/" + s;
+            synchronized (INFLIGHT) { if (!INFLIGHT.add(fk)) return; }
+            EX.execute(new Runnable() { public void run() {
+                try {
+                    Object[] r;
+                    synchronized (CACHE) { r = CACHE.get(key); }
+                    if (r == null) {
+                        r = new Object[]{NONE, Boolean.FALSE};
+                        Context c = Lucent.ctx();
+                        if (c != null) { Object[] x = loadGlyphCos(c, cn, user); if (x != null) r = x; }
+                        synchronized (CACHE) { CACHE.put(key, r); }
+                    }
+                    if (r[0] != NONE && s > 0) tileFor((Bitmap) r[0], s, sg, true);
+                } catch (Throwable t) { err("warm", t); }
+                finally { synchronized (INFLIGHT) { INFLIGHT.remove(fk); } }
+            }});
+        } catch (Throwable t) { err("warm0", t); }
     }
 
     // ---- reflection ----
@@ -119,9 +251,9 @@ class HyperIcons {
         int fill = -1;
         int save;              // saveCount when mode-0 scaling is active
         float lastH = -1;
-        Bitmap cos;            // composed ColorOS tile (cached)
-        int cosS;
-        Bitmap cosFor;         // glyph the tile was composed from
+        Tile tile;             // composed ColorOS tile (shared, see tileFor)
+        int cosS, cosSig, bw, bh;
+        Bitmap cosFor;         // glyph the tile was taken for
     }
     static final WeakHashMap<Drawable, Entry> E = new WeakHashMap<>();
         // key -> {Bitmap, Boolean mono}. LRU-bounded (a 160px glyph is 100 KB): entries in use are also held by their Entry.
@@ -188,10 +320,71 @@ class HyperIcons {
                             } catch (Throwable t) { err("floatbg", t); }
                         }
                     });
+                    // v68 safety net: whatever the launch/return race does, a home icon the stock code hid for a flyer is shown again
+                    // shortly after its last flyer is recycled (rapid open -> home -> open, folder children, cancelled animations).
+                    try {
+                        Class<?> comp = XposedHelpers.findClassIfExists("com.android.launcher3.views.FloatingIconViewCompanion", cl);
+                        if (comp != null) { try { mSetProps = comp.getDeclaredMethod("setPropertiesVisible", View.class, boolean.class); mSetProps.setAccessible(true); } catch (Throwable ignored) {} }
+                        fVis = CosFolder.field(btv, "mIsIconVisible");
+                        fOrigIcon = fOrig;
+                        XposedBridge.hookAllMethods(fiv, "getFloatingIconView", new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam p) {
+                                try { Object r = p.getResult(); if (r != null) ACT.put(r, Boolean.TRUE); } catch (Throwable t) { err("act", t); }
+                            }
+                        });
+                        XposedBridge.hookAllMethods(fiv, "recycle", new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                                try {
+                                    Object o = fOrigIcon.get(p.thisObject);
+                                    ACT.remove(p.thisObject);
+                                    if (o instanceof View && o.getClass() != null) {
+                                        View ov = (View) o;
+                                        ov.postDelayed(new Restore(ov), 140);
+                                    }
+                                } catch (Throwable t) { err("recycle", t); }
+                            }
+                        });
+                    } catch (Throwable t) { Hook.log(TAG + "safety net: " + t); }
                     Hook.log(TAG + "floating icon hook ok");
                 }
+                // pre-warm the glyph (and tile) as soon as a launcher icon is bound to its item
+                try {
+                    try { fIconSizeF = CosFolder.field(btv, "mIconSize"); } catch (Throwable ignored) {}
+                    XposedBridge.hookAllMethods(btv, "applyIconAndLabel", new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            try {
+                                if (sOn != 1 || sCos != 1 || p.args.length != 1 || fDisplay == null) return;
+                                View v = (View) p.thisObject;
+                                if (!displayOk(fDisplay.getInt(v))) return;
+                                int sz = fIconSizeF == null ? 0 : fIconSizeF.getInt(v);
+                                warm(v.getTag(), sz);
+                            } catch (Throwable t) { err("warmhook", t); }
+                        }
+                    });
+                } catch (Throwable t) { Hook.log(TAG + "warm hook: " + t); }
             } catch (Throwable t) { Hook.log(TAG + "floating icon: " + t); }
         } catch (Throwable t) { Hook.log(TAG + "install: " + t); }
+    }
+
+    // ---- flyer bookkeeping / visibility safety net ----
+    static final WeakHashMap<Object, Boolean> ACT = new WeakHashMap<>();   // live FloatingIconViews
+    static Method mSetProps; static Field fVis, fOrigIcon;
+
+    static final class Restore implements Runnable {
+        final WeakReference<View> vr;
+        Restore(View v) { vr = new WeakReference<>(v); }
+        @Override public void run() {
+            try {
+                View v = vr.get();
+                if (v == null || !v.isAttachedToWindow() || fVis == null || !fVis.getDeclaringClass().isInstance(v)) return;
+                for (Object f : ACT.keySet()) { if (f != null && fOrigIcon.get(f) == v) return; }   // a flyer still owns it
+                if (fVis.getBoolean(v)) return;                                                        // already visible
+                if (mSetProps != null) mSetProps.invoke(null, v, Boolean.TRUE);
+                else v.getClass().getMethod("setIconVisible", boolean.class).invoke(v, Boolean.TRUE);
+                v.invalidate();
+                Hook.log(TAG + "restored hidden icon");
+            } catch (Throwable t) { err("restore", t); }
+        }
     }
 
     static int errs;
@@ -219,7 +412,7 @@ class HyperIcons {
         if (density == 0) density = v.getResources().getDisplayMetrics().density;
         Entry e = E.get(self);
         if (e == null) { e = new Entry(); E.put(self, e); }
-        e.save = 0;
+        e.save = 0; e.bw = b.width(); e.bh = b.height();
 
         // scale animation (press) handled by the stock draw: replicate
         float sc = 1f;
@@ -383,25 +576,13 @@ class HyperIcons {
     static Bitmap glyphFor(final Entry e, final View v) {
         Object tag = v.getTag();
         int fillNow = sFill;
-        if (tag != e.tag || fillNow != e.fill) { e.tag = tag; e.fill = fillNow; e.glyph = null; e.cos = null; e.pending = false; e.failed = false; }
+        if (tag != e.tag || fillNow != e.fill) { e.tag = tag; e.fill = fillNow; e.glyph = null; e.tile = null; e.pending = false; e.failed = false; }
         if (e.glyph != null) return e.glyph;
         if (tag == null || e.pending || e.failed) return null;
-        final ComponentName cn;
-        final UserHandle user;
-        try {
-            if (!reflReady) {
-                reflReady = true;
-                try { mTarget = tag.getClass().getMethod("getTargetComponent"); } catch (Throwable t) { reflBad = true; Hook.log(TAG + "no getTargetComponent"); }
-                try { fUser = tag.getClass().getField("user"); } catch (Throwable ignored) {}
-            }
-            if (reflBad || mTarget == null) return null;
-            cn = (ComponentName) mTarget.invoke(tag);
-            UserHandle u = null;
-            if (fUser != null) { try { u = (UserHandle) fUser.get(tag); } catch (Throwable ignored) {} }
-            user = u != null ? u : android.os.Process.myUserHandle();
-        } catch (Throwable t) { return null; }
-        if (cn == null) return null;
-        final String key = cn.flattenToShortString() + "@" + user.hashCode() + (sFg == 1 ? "c" : "w") + (sCos == 1 ? "|cos" + fillNow : "");
+        final String key = keyOf(tag, fillNow);
+        if (key == null) return null;
+        final ComponentName cn = kcn;
+        final UserHandle user = kuser;
         Object[] hit;
         synchronized (CACHE) { hit = CACHE.get(key); }
         if (hit != null) {
@@ -414,15 +595,19 @@ class HyperIcons {
         final boolean keepColor = sFg == 1;
         final boolean cos = sCos == 1;
         EX.execute(new Runnable() { public void run() {
-            Object[] res = new Object[]{NONE, Boolean.FALSE};
-            try {
-                Context c = Lucent.ctx();
-                if (c != null) {
-                    Object[] r = cos ? loadGlyphCos(c, cn, user) : loadGlyph(c, cn, user, keepColor);
-                    if (r != null) res = r;
-                }
-            } catch (Throwable t) { err("load " + cn, t); }
-            synchronized (CACHE) { CACHE.put(key, res); }
+            Object[] res = null;
+            synchronized (CACHE) { res = CACHE.get(key); }       // a warm-up may have loaded it meanwhile: keep ONE bitmap per glyph
+            if (res == null) {
+                res = new Object[]{NONE, Boolean.FALSE};
+                try {
+                    Context c = Lucent.ctx();
+                    if (c != null) {
+                        Object[] r = cos ? loadGlyphCos(c, cn, user) : loadGlyph(c, cn, user, keepColor);
+                        if (r != null) res = r;
+                    }
+                } catch (Throwable t) { err("load " + cn, t); }
+                synchronized (CACHE) { CACHE.put(key, res); }
+            }
             // v61: hand the result to this entry (it stayed 'pending' forever before, so the glyph never showed)
             if (res[0] != NONE) { e.mono = (Boolean) res[1]; e.glyph = (Bitmap) res[0]; }
             e.pending = false; e.failed = res[0] == NONE;
@@ -430,6 +615,29 @@ class HyperIcons {
             if (vv != null) vv.postInvalidate();
         }});
         return null;
+    }
+
+    // result of keyOf (UI thread only)
+    static ComponentName kcn; static UserHandle kuser;
+    /** Cache key of the glyph of item tag; also leaves its component / user in kcn / kuser. Null when unknown. */
+    static String keyOf(Object tag, int fillNow) {
+        kcn = null; kuser = null;
+        ComponentName cn; UserHandle user;
+        try {
+            if (!reflReady) {
+                reflReady = true;
+                try { mTarget = tag.getClass().getMethod("getTargetComponent"); } catch (Throwable t) { reflBad = true; Hook.log(TAG + "no getTargetComponent"); }
+                try { fUser = tag.getClass().getField("user"); } catch (Throwable ignored) {}
+            }
+            if (reflBad || mTarget == null || !mTarget.getDeclaringClass().isInstance(tag)) return null;
+            cn = (ComponentName) mTarget.invoke(tag);
+            UserHandle u = null;
+            if (fUser != null) { try { u = (UserHandle) fUser.get(tag); } catch (Throwable ignored) {} }
+            user = u != null ? u : android.os.Process.myUserHandle();
+        } catch (Throwable t) { return null; }
+        if (cn == null) return null;
+        kcn = cn; kuser = user;
+        return cn.flattenToShortString() + "@" + user.hashCode() + (sFg == 1 ? "c" : "w") + (sCos == 1 ? "|cos" + fillNow : "");
     }
 
     static final int G = 160;   // glyph bitmap size (visible 72dp region of the 108dp adaptive grid)
@@ -480,21 +688,22 @@ class HyperIcons {
     // =====================================================================================
     static final int COS_TILE = 0xff3a3c42;          // glyph colour (dark grey)
     static final Paint CP = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    static final Paint CG = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     static final RectF CR = new RectF();
     static android.content.res.AssetManager sAm;
     static HashMap<String, String> sAlias;
 
     static boolean drawCos(Drawable self, Canvas cv, Entry e, Bitmap g, float half, float cx, float cy, int alpha) {
         int s = Math.max(8, Math.round(half * 2f));
-        int pad = Math.max(2, Math.round(s * 0.07f));
-        if (e.cos == null || e.cosS != s || e.cosFor != g) {
-            e.cos = composeCos(g, s, pad);
-            e.cosS = s; e.cosFor = g;
+        int sg = sig();
+        if (e.tile == null || e.cosS != s || e.cosFor != g || e.cosSig != sg) {
+            e.tile = tileFor(g, s, sg, true);              // shared: composed once per glyph+size (usually pre-warmed)
+            e.cosS = s; e.cosFor = g; e.cosSig = sg;
         }
-        if (e.cos == null) return false;
+        Tile t = e.tile;
+        if (t == null) return false;
+        Bitmap lo = t.lo;
         CP.setAlpha(alpha);
-        cv.drawBitmap(e.cos, cx - e.cos.getWidth() / 2f, cy - e.cos.getHeight() / 2f, CP);
+        cv.drawBitmap(lo, cx - lo.getWidth() / 2f, cy - lo.getHeight() / 2f, CP);
         return true;
     }
 
@@ -529,11 +738,11 @@ class HyperIcons {
             float gx = r.centerX(), gy = r.centerY();
             RectF d = new RectF(gx - gs / 2, gy - gs / 2, gx + gs / 2, gy + gs / 2);
             float off = Math.max(1f, s * 0.012f);
-            CG.setColorFilter(new PorterDuffColorFilter(0xb0ffffff, PorterDuff.Mode.SRC_IN));
-            d.offset(0, off); c.drawBitmap(g, null, d, CG); d.offset(0, -off);
-            CG.setColorFilter(new PorterDuffColorFilter(sTint == -1 ? COS_TILE : sTint, PorterDuff.Mode.SRC_IN));
-            c.drawBitmap(g, null, d, CG);
-            CG.setColorFilter(null);
+            Paint cg = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);   // local: may run on the worker thread
+            cg.setColorFilter(new PorterDuffColorFilter(0xb0ffffff, PorterDuff.Mode.SRC_IN));
+            d.offset(0, off); c.drawBitmap(g, null, d, cg); d.offset(0, -off);
+            cg.setColorFilter(new PorterDuffColorFilter(sTint == -1 ? COS_TILE : sTint, PorterDuff.Mode.SRC_IN));
+            c.drawBitmap(g, null, d, cg);
             // thin bright rim: white top-left, fading to faint bottom-right
             p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
                 new int[]{0xf2ffffff, 0x55ffffff, 0x70ffffff}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
@@ -656,7 +865,7 @@ class HyperIcons {
         float dw = bw * k, dh = bh * k;
         Bitmap out = Bitmap.createBitmap(G, G, Bitmap.Config.ARGB_8888);
         new Canvas(out).drawBitmap(full, new Rect(x0, y0, x1 + 1, y1 + 1),
-            new RectF((G - dw) / 2, (G - dh) / 2, (G + dw) / 2, (G + dh) / 2), CG);
+            new RectF((G - dw) / 2, (G - dh) / 2, (G + dw) / 2, (G + dh) / 2), new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
         return out;
     }
 

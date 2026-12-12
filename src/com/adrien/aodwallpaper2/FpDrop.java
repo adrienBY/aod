@@ -214,11 +214,13 @@ class FpDrop {
             Class<?> arc = XposedHelpers.findClassIfExists("com.android.systemui.biometrics.AuthRippleController", cl);
             int rip = 0;
             if (arc != null) rip = XposedBridge.hookAllMethods(arc, "showUnlockRipple", new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam p) { if (active) p.setResult(null); }
+                @Override protected void beforeHookedMethod(MethodHookParam p) { try { if (active) p.setResult(null); } catch (Throwable t) { log("ripple hook: " + t); } }
             }).size();
             Class<?> kvm = XposedHelpers.findClassIfExists("com.android.systemui.keyguard.KeyguardViewMediator", cl);
             if (kvm != null) XposedBridge.hookAllMethods(kvm, "onStartedGoingToSleep", new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam p) { if (active) H.post(new Runnable() { public void run() { finish("sleep"); } }); }
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    try { if (active) H.post(new Runnable() { public void run() { safeFinish("sleep"); } }); } catch (Throwable t) { log("sleep hook: " + t); }
+                }
             });
             log("hooks ok (udfps=" + (uv != null) + " ripple=" + rip + ")");
         } catch (Throwable t) { log("install: " + t); }
@@ -266,15 +268,19 @@ class FpDrop {
         Object vri = View.class.getMethod("getViewRootImpl").invoke(v);
         return vri == null ? null : (SurfaceControl) vri.getClass().getMethod("getSurfaceControl").invoke(vri);
     }
+    static java.lang.reflect.Method mAsBitmap;
     static Bitmap bmpOf(Object buf) throws Exception {
-        return buf == null ? null : (Bitmap) buf.getClass().getMethod("asBitmap").invoke(buf);
+        if (buf == null) return null;
+        if (mAsBitmap == null) mAsBitmap = buf.getClass().getMethod("asBitmap");
+        return (Bitmap) mAsBitmap.invoke(buf);
     }
-    static java.lang.reflect.Method mCapLayers;
+    static java.lang.reflect.Method mCapLayers; static final Rect capRect = new Rect();
     static Bitmap capLayer(SurfaceControl sc, float s) throws Exception {
         if (sc == null) return null;
         if (mCapLayers == null) mCapLayers = Class.forName("android.window.ScreenCaptureInternal")
             .getMethod("captureLayers", SurfaceControl.class, Rect.class, float.class);
-        return bmpOf(mCapLayers.invoke(null, sc, new Rect(0, 0, W, Hh), s));
+        capRect.set(0, 0, W, Hh);                                   // capture thread only
+        return bmpOf(mCapLayers.invoke(null, sc, capRect, s));
     }
     static java.lang.reflect.Method findM(Class<?> c, String name, int n) {
         for (Class<?> k = c; k != null; k = k.getSuperclass())
@@ -283,7 +289,7 @@ class FpDrop {
         return null;
     }
     static Class<?> cBuilder; static java.lang.reflect.Method mScale, mExcl, mBuild, mListener, mCapDisp, mGetBuf;
-    static Object wms;
+    static Object wms; static java.lang.reflect.Constructor<?> cBuilderCtor;
     /** Everything behind the overlay and the keyguard: launcher + live wallpaper. */
     static Bitmap capBehind() throws Exception {
         SurfaceControl[] ex = excl;
@@ -301,7 +307,8 @@ class FpDrop {
             if (!excludeWarned) { excludeWarned = true; log("no setExcludeLayers/captureDisplay: home shows wallpaper only"); }
             return null;
         }
-        Object b = cBuilder.getConstructor().newInstance();
+        if (cBuilderCtor == null) cBuilderCtor = cBuilder.getConstructor();
+        Object b = cBuilderCtor.newInstance();
         if (mScale != null) mScale.invoke(b, scale);
         mExcl.invoke(b, (Object) ex);
         Object a = mBuild.invoke(b);
@@ -377,7 +384,9 @@ class FpDrop {
         if (resumed) return; resumed = true;
         try { invokeOriginal(); } catch (Throwable t) { log("resume: " + t); }
     }};
-    static final Runnable TIMEOUT = new Runnable() { public void run() { if (active) finish("timeout"); } };
+    static final Runnable TIMEOUT = new Runnable() { public void run() { if (active) safeFinish("timeout"); } };
+    /** finish() for callbacks: nothing may escape into SystemUI's main looper. */
+    static void safeFinish(String why) { try { finish(why); } catch (Throwable t) { log("finish(" + why + "): " + t); } }
 
     static void finish(String why) {
         H.removeCallbacks(TIMEOUT);
@@ -431,10 +440,11 @@ class FpDrop {
     }
 
     // ---------------------------------------------------------------- drawing
+    static final Matrix BSM = new Matrix();                         // draw thread only
     static BitmapShader bs(Bitmap b) {
         BitmapShader s = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-        Matrix m = new Matrix(); m.setScale(W / (float) b.getWidth(), Hh / (float) b.getHeight());
-        s.setLocalMatrix(m);
+        BSM.setScale(W / (float) b.getWidth(), Hh / (float) b.getHeight());
+        s.setLocalMatrix(BSM);
         s.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
         return s;
     }
@@ -442,6 +452,7 @@ class FpDrop {
     static class DropView extends View {
         final Paint paint = new Paint();
         long t0;
+        boolean first = true; Bitmap aw, ah, au;                                  // bitmaps whose shaders are currently set (wall/home change per capture)
         DropView(Context c) { super(c); }
 
         @Override protected void onDraw(Canvas cv) {
@@ -456,7 +467,11 @@ class FpDrop {
                 // Our first frame goes on screen at the next vsync; release the real unlock one vsync after that.
                 final Choreographer ch = Choreographer.getInstance();
                 ch.postFrameCallback(new Choreographer.FrameCallback() { public void doFrame(long a) {
-                    ch.postFrameCallback(new Choreographer.FrameCallback() { public void doFrame(long b) { H.removeCallbacks(RESUME); RESUME.run(); } });
+                    try {
+                        ch.postFrameCallback(new Choreographer.FrameCallback() { public void doFrame(long b) {
+                            try { H.removeCallbacks(RESUME); RESUME.run(); } catch (Throwable t) { log("resume cb: " + t); }
+                        } });
+                    } catch (Throwable t) { log("frame cb: " + t); try { RESUME.run(); } catch (Throwable ignored) {} }
                 }});
                 java.util.ArrayList<SurfaceControl> ex = new java.util.ArrayList<>();
                 overlaySc = surfaceOf(this);
@@ -472,16 +487,19 @@ class FpDrop {
             Bitmap wb = wallBmp, hb = homeBmp, ub = uiBmp;
             if (wb == null || hb == null || ub == null) throw new IllegalStateException("no images");
             RuntimeShader s = shader;
-            s.setInputShader("wall", bs(wb));
-            s.setInputShader("ui", bs(ub));
-            s.setInputShader("home", bs(hb));
             float w = getWidth(), h = getHeight();
-            s.setFloatUniform("res", w, h);
-            s.setFloatUniform("c", sx, sy);
-            s.setFloatUniform("fp", sx, sy);
+            if (wb != aw) { s.setInputShader("wall", bs(wb)); aw = wb; }     // shaders only when a new capture arrived
+            if (ub != au) { s.setInputShader("ui", bs(ub)); au = ub; }
+            if (hb != ah) { s.setInputShader("home", bs(hb)); ah = hb; }
+            if (first) {                                                      // constant for the whole drop
+                first = false;
+                s.setFloatUniform("res", w, h);
+                s.setFloatUniform("c", sx, sy);
+                s.setFloatUniform("fp", sx, sy);
+                s.setFloatUniform("depth", .9f * w);
+            }
             s.setFloatUniform("r", Math.max(0f, K(T_R, f)) * w);
             s.setFloatUniform("dome", K(T_DOME, f));
-            s.setFloatUniform("depth", .9f * w);
             s.setFloatUniform("mIn", cl(K(T_MIN, f)));
             s.setFloatUniform("mOut", cl(K(T_MOUT, f)));
             s.setFloatUniform("rim", cl(K(T_RIM, f)));
@@ -494,7 +512,7 @@ class FpDrop {
             s.setFloatUniform("milk", cl(K(T_MILK, f)));
             paint.setShader(s);
             cv.drawRect(0, 0, w, h, paint);
-            if (last) { H.post(new Runnable() { public void run() { finish("end"); } }); return; }
+            if (last) { H.post(new Runnable() { public void run() { safeFinish("end"); } }); return; }
             requestCapture();
             postInvalidateOnAnimation();
         }
