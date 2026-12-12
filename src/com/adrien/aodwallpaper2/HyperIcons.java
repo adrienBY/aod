@@ -29,6 +29,7 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -53,7 +54,7 @@ class HyperIcons {
     // ---- settings (Settings.Global), re-read at most once a second ----
     static volatile int sOn = 1, sMode = 1, sBlur = 1, sApps = 0, sSize = 92, sGlyph = 58, sRadius = 30,
             sBlurDp = 25, sPlateA = 0x33, sHiA = 0x59, sStrokeA = 0x99, sGlyphA = 242, sFg = 1, sShadow = 1,
-            sIcon0 = 74, sTint = -1, sCos = 1;
+            sIcon0 = 74, sTint = -1, sCos = 1, sFill = 60;
     static long sLast;
 
     static void refreshPrefs() {
@@ -77,6 +78,7 @@ class HyperIcons {
         sIcon0 = Lucent.g("aodwp_hicons_icon0", 74);       // mode 0: icon size inside plate, % of plate
         sCos = Lucent.g("aodwp_cos_icons", 1);           // 1 ColorOS 17 frosted light tile + dark glyph
         sTint = Lucent.g("aodwp_hicons_tint", -1);         // -1 white, else ARGB glyph tint
+        sFill = Lucent.g("aodwp_cos_icon_fill", 60);       // read here once a second, not on every icon draw
     }
 
     /** Our composed ColorOS tile for a BubbleTextView, as a drawable the size of its icon bounds (null = stock). */
@@ -122,7 +124,10 @@ class HyperIcons {
         Bitmap cosFor;         // glyph the tile was composed from
     }
     static final WeakHashMap<Drawable, Entry> E = new WeakHashMap<>();
-    static final HashMap<String, Object[]> CACHE = new HashMap<>();   // key -> {Bitmap, Boolean mono}
+        // key -> {Bitmap, Boolean mono}. LRU-bounded (a 160px glyph is 100 KB): entries in use are also held by their Entry.
+    static final java.util.LinkedHashMap<String, Object[]> CACHE = new java.util.LinkedHashMap<String, Object[]>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Object[]> eldest) { return size() > 200; }
+    };
     static final Object NONE = new Object();
     static final ExecutorService EX = Executors.newSingleThreadExecutor();
 
@@ -200,8 +205,7 @@ class HyperIcons {
 
     static void before(XC_MethodHook.MethodHookParam p) throws Throwable {
         Drawable self = (Drawable) p.thisObject;
-        Entry e = E.get(self);
-        if (e != null) e.save = 0;
+        sPend = null;
         refreshPrefs();
         if (sOn != 1) return;
         Canvas cv = (Canvas) p.args[0];
@@ -213,7 +217,9 @@ class HyperIcons {
         Rect b = self.getBounds();
         if (b.isEmpty()) return;
         if (density == 0) density = v.getResources().getDisplayMetrics().density;
+        Entry e = E.get(self);
         if (e == null) { e = new Entry(); E.put(self, e); }
+        e.save = 0;
 
         // scale animation (press) handled by the stock draw: replicate
         float sc = 1f;
@@ -255,11 +261,16 @@ class HyperIcons {
         float k = (sIcon0 / 100f) * (half * 2f) / (Math.min(b.width(), b.height()) * 0.92f);
         cv.scale(k, k, cx, cy);
         e.save = sv;                    // restored in after()
+        sPend = e;
     }
 
+    static Entry sPend;                 // entry whose canvas save must be restored in after() (UI thread only)
+
     static void after(XC_MethodHook.MethodHookParam p) {
-        Entry e = E.get((Drawable) p.thisObject);
-        if (e == null || e.save == 0) return;
+        Entry e = sPend;
+        if (e == null) return;          // the common case (tile drawn, stock draw skipped): no map lookup
+        sPend = null;
+        if (e.save == 0) return;
         ((Canvas) p.args[0]).restoreToCount(e.save);
         e.save = 0;
     }
@@ -371,7 +382,7 @@ class HyperIcons {
     /** Returns the cached glyph for the view's item, or kicks off an async load and returns null. */
     static Bitmap glyphFor(final Entry e, final View v) {
         Object tag = v.getTag();
-        int fillNow = Lucent.g("aodwp_cos_icon_fill", 60);
+        int fillNow = sFill;
         if (tag != e.tag || fillNow != e.fill) { e.tag = tag; e.fill = fillNow; e.glyph = null; e.cos = null; e.pending = false; e.failed = false; }
         if (e.glyph != null) return e.glyph;
         if (tag == null || e.pending || e.failed) return null;
@@ -390,7 +401,7 @@ class HyperIcons {
             user = u != null ? u : android.os.Process.myUserHandle();
         } catch (Throwable t) { return null; }
         if (cn == null) return null;
-        final String key = cn.flattenToShortString() + "@" + user.hashCode() + (sFg == 1 ? "c" : "w") + (sCos == 1 ? "|cos" + Lucent.g("aodwp_cos_icon_fill", 60) : "");
+        final String key = cn.flattenToShortString() + "@" + user.hashCode() + (sFg == 1 ? "c" : "w") + (sCos == 1 ? "|cos" + fillNow : "");
         Object[] hit;
         synchronized (CACHE) { hit = CACHE.get(key); }
         if (hit != null) {

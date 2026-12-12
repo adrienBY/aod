@@ -440,26 +440,11 @@ final class CosFolder {
         long lastNs;
         final View[] wv = new View[4]; final float[][] ws = new float[4][5]; final int[] wl = new int[4]; final boolean[] wp = new boolean[4];
         int wn; float iconA0 = 1f, lastFi = -1f, lastP = -1f;
-        int dbgN;
-        static String vs(View v) { return v.getClass().getSimpleName() + " a=" + v.getAlpha() + " v=" + v.getVisibility() + " s=" + v.getScaleX(); }
-        String dbg() {
-            StringBuilder b = new StringBuilder("cosf dbg p=").append(lastP).append(" q=").append(sIt.x).append(" cl=").append(closing).append(" wn=").append(wn);
-            for (int j = 0; j < wn; j++) {
-                View v = wv[j]; if (v == null) continue;
-                b.append(" | ").append(vs(v)).append(" lt=").append(v.getLayerType());
-                if (v instanceof ViewGroup) {
-                    ViewGroup vg = (ViewGroup) v;
-                    for (int k = 0; k < Math.min(2, vg.getChildCount()); k++) {
-                        View ch = vg.getChildAt(k); b.append(" [").append(vs(ch));
-                        if (ch instanceof ViewGroup && ((ViewGroup) ch).getChildCount() > 0) b.append(" (").append(vs(((ViewGroup) ch).getChildAt(0))).append(")");
-                        b.append("]");
-                    }
-                }
-            }
-            b.append(" || dl:");
-            for (int k = 0; k < dl.getChildCount(); k++) { View ch = dl.getChildAt(k); b.append(" ").append(vs(ch)); }
-            return b.toString();
-        }
+        // Nothing BIG 2x2 folder: the real tiles of its 3x3 preview (null/false for classic folders)
+        boolean isBig, moreOk; float mx, my, mz;                       // mx/my/mz: "more" button centre + size (or plate centre)
+        View[] rv = new View[0]; float[] ra = new float[0], bx = new float[0], by = new float[0], bz = new float[0];
+        boolean[] rok = new boolean[0], rhid = new boolean[0];       // rok: item i maps to a real tile; rhid: that tile is hidden now
+        final int[] loc = new int[2], loc2 = new int[2];
         Drawable[] glass = new Drawable[64]; int glassN;
         View.OnClickListener click;
         float downX, downY, baseScroll; boolean drag, tap; int slop; VelocityTracker vt;
@@ -635,6 +620,8 @@ final class CosFolder {
                 }
                 sx = new float[count]; sy = new float[count]; ss = new float[count];
                 ex = new float[count]; ey = new float[count]; pv = new boolean[count];
+                rv = new View[count]; ra = new float[count]; bx = new float[count]; by = new float[count]; bz = new float[count];
+                rok = new boolean[count]; rhid = new boolean[count];
             }
             for (int i = 0; i < count; i++) bindItem(cells[i], list.get(i));
             place();
@@ -827,7 +814,79 @@ final class CosFolder {
                 c.setPivotX(cellW / 2f);
                 c.setPivotY(it + iconPx / 2f);
             }
+            captureBig();
             starts(page);
+        }
+
+        /** Icon rect of a bubble view in its own coords (falls back to the full view). */
+        boolean iconRect(View v, Rect out) {
+            try {
+                if (sBoundsCls != v.getClass()) { sBoundsCls = v.getClass(); sIconBounds = method(sBoundsCls, "getIconBounds", Rect.class); }
+                if (sIconBounds != null) { out.setEmpty(); sIconBounds.invoke(v, out); if (out.width() > 0) return true; }
+            } catch (Throwable ignored) {}
+            out.set(0, 0, v.getWidth(), v.getHeight());
+            return false;
+        }
+
+        /**
+         * BIG folder: map each visible real tile (child of BigFolderIconContainer) to its item and record its
+         * on-screen icon centre/size in panel coords. These are the open start and the close landing.
+         */
+        void captureBig() {
+            isBig = false; moreOk = false;
+            for (int i = 0; i < count; i++) { rok[i] = false; rv[i] = null; }
+            try {
+                View cont = null;
+                if (icon instanceof ViewGroup) {
+                    ViewGroup ig = (ViewGroup) icon;
+                    for (int i = 0; i < ig.getChildCount(); i++)
+                        if (ig.getChildAt(i).getClass().getName().endsWith("BigFolderIconContainer")) { cont = ig.getChildAt(i); break; }
+                }
+                if (!(cont instanceof ViewGroup)) return;
+                ViewGroup cg = (ViewGroup) cont;
+                isBig = true;
+                dl.getLocationInWindow(loc2);
+                int order = 0;
+                for (int k = 0; k < cg.getChildCount(); k++) {
+                    View ch = cg.getChildAt(k);
+                    if (ch.getVisibility() != View.VISIBLE || ch.getWidth() <= 0) continue;
+                    float sc = ch.getScaleX();                         // accumulated scale up to the drag layer
+                    ViewParent vp = ch.getParent();
+                    for (int d = 0; d < 12 && vp instanceof View && vp != dl; d++) { sc *= ((View) vp).getScaleX(); vp = vp.getParent(); }
+                    ch.getLocationInWindow(loc);
+                    boolean ok = iconRect(ch, tmp);
+                    float w = (ok ? tmp.width() : ch.getWidth() * 0.92f) * sc;
+                    float cx = loc[0] - loc2[0] + (tmp.left + tmp.right) / 2f * sc;
+                    float cy = loc[1] - loc2[1] + (tmp.top + tmp.bottom) / 2f * sc;
+                    if (ch instanceof android.widget.ImageButton) { moreOk = true; mx = cx; my = cy; mz = w; continue; }
+                    // match by ItemInfo tag, else by child order (items are rank-sorted like the tiles)
+                    int idx = -1;
+                    Object tag = ch.getTag();
+                    for (int i = 0; i < count && idx < 0; i++) if (items.get(i) == tag && !rok[i]) idx = i;
+                    if (idx < 0) { while (order < count && rok[order]) order++; if (order < count) idx = order; }
+                    order++;
+                    if (idx < 0) continue;
+                    rv[idx] = ch; ra[idx] = ch.getAlpha(); bx[idx] = cx; by[idx] = cy; bz[idx] = w; rok[idx] = true; rhid[idx] = false;
+                }
+                if (!moreOk) { mx = plate.centerX(); my = plate.centerY(); mz = plate.width() * 0.15f; }
+            } catch (Throwable t) { Hook.log("cosf captureBig: " + t); }
+        }
+
+        /** Hide (h=true) or restore the real tile of item i; no-op when already in that state. */
+        void setReal(int i, boolean h) {
+            if (rhid[i] == h) return;
+            View v = rv[i];
+            if (v == null) return;
+            try { v.setAlpha(h ? 0f : ra[i]); rhid[i] = h; } catch (Throwable ignored) {}
+        }
+
+        /** Put every hidden real tile back (all abort paths go through closeNow). */
+        void restoreReal() {
+            for (int i = 0; i < rv.length; i++) {
+                try { if (rv[i] != null && rhid[i]) rv[i].setAlpha(ra[i]); } catch (Throwable ignored) {}
+                rhid[i] = false; rv[i] = null; rok[i] = false;
+            }
+            isBig = false;
         }
 
         /** Where each item of page pg comes from / returns to: its slot in the folder preview (2x2, 4th = mini grid). */
@@ -838,6 +897,12 @@ final class CosFolder {
                 int p = i / per, k = i % per;
                 float cx, cy, s;
                 if (p != pg) { sx[i] = ex[i]; sy[i] = ey[i]; ss[i] = 1f; pv[i] = false; continue; }
+                if (isBig && pg == 0) {
+                    // BIG folder: real tile if the item has one, else shrink toward the "more" button / folder centre
+                    if (rok[i]) { pv[i] = true; sx[i] = bx[i]; sy[i] = by[i]; ss[i] = Math.max(0.05f, bz[i] / iconPx); }
+                    else { pv[i] = false; sx[i] = mx; sy[i] = my; ss[i] = Math.max(0.05f, mz * 0.6f / iconPx); }
+                    continue;
+                }
                 if (pg == 0 && (count <= 4 ? k < 4 : k < 7)) {
                     pv[i] = true;
                     if (count <= 4 || k < 3) {
@@ -923,7 +988,7 @@ final class CosFolder {
                 for (int j = 0; j < glassN; j++) { Drawable gd = glass[j]; if (gd != null) gd.invalidateSelf(); }
             }
             float fi = clamp01(1f - q / 0.25f);                                // the preview hands over to the flying icons
-            if (fi != lastFi && icon != null) { lastFi = fi; icon.setAlpha(iconA0 * fi); icon.invalidate(); }
+            if (!isBig && fi != lastFi && icon != null) { lastFi = fi; icon.setAlpha(iconA0 * fi); icon.invalidate(); }
             float ta = closing ? clamp01((p - 0.5f) * 2f) : p;               // header: open .40, close fast (.15)
             title.setAlpha(ta); dots.setAlpha(ta);
             float fa = clamp01(sFa.x), txt = clamp01((q - 0.5f) * 2f);       // TEXT_DELAY_PERCENT 0.5
@@ -935,11 +1000,17 @@ final class CosFolder {
                     c.setTranslationX((sx[i] - ex[i]) * (1f - q));
                     c.setTranslationY((sy[i] - ey[i]) * (1f - q));
                     c.setScaleX(s); c.setScaleY(s);
-                    c.setAlpha(pv[i] ? (closing ? clamp01(q / 0.15f) : 1f) : fa);
+                    if (rok[i]) {
+                        // real tile hidden while its flyer flies; handed back (flyer off) once the flyer has landed
+                        boolean land = closing && q < 0.01f;
+                        setReal(i, !land);
+                        c.setAlpha(land ? 0f : 1f);
+                    } else c.setAlpha(pv[i] ? (closing ? clamp01(q / 0.15f) : 1f) : fa);
                     c.text(txt);
                 } else {
                     c.setTranslationX(0f); c.setTranslationY(0f); c.setScaleX(1f); c.setScaleY(1f);
                     c.setAlpha(p); c.text(p);
+                    if (rok[i]) setReal(i, !(closing && p < 0.2f));      // other page showing: restore early, flyer is fading
                 }
             }
             pager.setTranslationX(-sPg.x * W);
@@ -971,6 +1042,7 @@ final class CosFolder {
             if (vt != null) { vt.recycle(); vt = null; }
             unregBack();
             restoreWs();
+            restoreReal();
             if (icon != null) { icon.setAlpha(iconA0); icon.invalidate(); }
             ViewParent vp = getParent();
             if (vp instanceof ViewGroup) ((ViewGroup) vp).removeView(this);

@@ -13,7 +13,6 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
 import android.os.Build;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.ViewParent;
 
 import java.lang.ref.WeakReference;
@@ -44,7 +43,10 @@ class HyperGlass {
     static int g(String k, int d) { return Lucent.g(k, d); }
     static boolean on() { return g("aodwp_hglass", 1) == 1; }
 
-    // ---- reflection cache for BackgroundBlurDrawable ----
+    // ---- BackgroundBlurDrawable plumbing, shared with BigGlass ----
+    // vriOf / stateFor / newBlur / blurRadius / setBlurCorner / setBlurColor wrap ViewRootImpl.createBackgroundBlurDrawable()
+    // and its setters (reflection cached once per class). Per-frame callers only touch setters when a value changed,
+    // using the allocation-free ARG array. The blur region punches a hole and ignores ancestor alpha/scale: callers gate it.
     static Method mVri, mRadius, mCorner, mColor, mCreate;
     static final Object[] NOARGS = new Object[0];
     static Class<?> blurCls;
@@ -69,7 +71,7 @@ class HyperGlass {
             if (v == null) return null;
             if (mVri == null) mVri = View.class.getMethod("getViewRootImpl");
             Object o = mVri.invoke(v, NOARGS);
-            if (o != null) lastVri = new WeakReference<>(o);
+            if (o != null) { WeakReference<Object> l = lastVri; if (l == null || l.get() != o) lastVri = new WeakReference<>(o); } // no per-frame allocation
             return o;
         } catch (Throwable t) { return null; }
     }
@@ -147,6 +149,8 @@ class HyperGlass {
         return b;
     }
     static void blurRadius(Drawable b, int px) throws Throwable { ARG[0] = boxed(px); mRadius.invoke(b, ARG); ARG[0] = null; }
+    static void setBlurCorner(Drawable b, float px) throws Throwable { ARG[0] = px; mCorner.invoke(b, ARG); ARG[0] = null; }
+    static void setBlurColor(Drawable b, int argb) throws Throwable { ARG[0] = argb; mColor.invoke(b, ARG); ARG[0] = null; }
 
     /** Live glass drawables (Nothing frosted + wrapped widget backgrounds) so CosFolder can re-record them while home fades.
      *  Returns the count, or -needed when out is too small. */
@@ -346,7 +350,6 @@ class HyperGlass {
     };
 
     static boolean isFolderish(View v) {
-        ViewParent p = v.getParent();
         Object o = v;
         for (int i = 0; i < 12 && o != null; i++) {
             String n = o.getClass().getName();

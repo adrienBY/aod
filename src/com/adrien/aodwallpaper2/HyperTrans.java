@@ -41,17 +41,9 @@ class HyperTrans {
     static final String LAUNCHER = "com.android.launcher3.Launcher";
 
     // ---------------------------------------------------------------- settings (cached 400 ms)
-    static long cfgAt;
-    static int cMaster = 1;
-    static final java.util.HashMap<String, Integer> CACHE = new java.util.HashMap<String, Integer>();
-
-    static int g(String k, int d) {
-        long now = SystemClock.uptimeMillis();
-        if (now - cfgAt > 400) { CACHE.clear(); cfgAt = now; }
-        Integer v = CACHE.get(k);
-        if (v == null) { v = Lucent.g(k, d); CACHE.put(k, v); }
-        return v;
-    }
+    // Lucent.g is already cached (1 s, thread-safe). The old private HashMap here was also hit from the
+    // animation thread (getWindowAlpha) and the main thread: unsafe.
+    static int g(String k, int d) { return Lucent.g(k, d); }
     static boolean on() { return g("aodwp_htrans", 1) != 0; }
 
     // ---------------------------------------------------------------- spring math
@@ -71,10 +63,12 @@ class HyperTrans {
         }
     }
 
+    static Method mDurScale;
     static float stiff(double resp) {
         double k = Math.pow(2 * Math.PI / resp, 2);
         try {
-            float sc = (Float) ValueAnimator.class.getMethod("getDurationScale").invoke(null);
+            if (mDurScale == null) mDurScale = ValueAnimator.class.getMethod("getDurationScale");
+            float sc = (Float) mDurScale.invoke(null);
             if (sc > 0.01f && ValueAnimator.areAnimatorsEnabled()) k /= sc;   // same as k9.k.b
         } catch (Throwable t) { }
         return (float) k;
@@ -116,24 +110,26 @@ class HyperTrans {
         float x = p * 255f; int i = (int) x; float fr = x - i;
         return tab[i] * (1 - fr) + tab[Math.min(255, i + 1)] * fr;
     }
-    static float[] openTab, closeTab; static int openSig, closeSig;
+    static volatile float[] openTab, closeTab; static volatile int openSig, closeSig;
     static float[] openTab() {
         int sig = g("aodwp_ht_open_resp", 300) * 1000 + g("aodwp_ht_open_damp", 110);
-        if (openTab == null || sig != openSig) {
-            openSig = sig;
+        float[] t = openTab;
+        if (t == null || sig != openSig) {
             double r = g("aodwp_ht_open_resp", 300) / 1000.0;
-            openTab = alphaTable(g("aodwp_ht_open_damp", 110) / 100.0, r, 1.0, g("aodwp_ht_open_alpha", 300) / 1000.0);
+            t = alphaTable(g("aodwp_ht_open_damp", 110) / 100.0, r, 1.0, g("aodwp_ht_open_alpha", 300) / 1000.0);
+            openTab = t; openSig = sig;
         }
-        return openTab;
+        return t;
     }
     static float[] closeTab() {
         int sig = g("aodwp_ht_close_resp", 450) * 1000 + g("aodwp_ht_close_alpha", 450);
-        if (closeTab == null || sig != closeSig) {
-            closeSig = sig;
+        float[] t = closeTab;
+        if (t == null || sig != closeSig) {
             double r = g("aodwp_ht_close_resp", 450) / 1000.0 + 0.025;
-            closeTab = alphaTable(0.9, r, 1.0, g("aodwp_ht_close_alpha", 450) / 1000.0);
+            t = alphaTable(0.9, r, 1.0, g("aodwp_ht_close_alpha", 450) / 1000.0);
+            closeTab = t; closeSig = sig;
         }
-        return closeTab;
+        return t;
     }
 
     // ---------------------------------------------------------------- install
@@ -145,6 +141,10 @@ class HyperTrans {
         try { hookWallpaperZoom(); } catch (Throwable t) { Hook.log(T + "wp zoom: " + t); }
         try { hookBlur(cl); } catch (Throwable t) { Hook.log(T + "blur: " + t); }
         try { hookResumeSafety(cl); } catch (Throwable t) { Hook.log(T + "resume: " + t); }
+        // Build the alpha tables off the animation path (6000 exp/cos steps each) so the first open/close doesn't hitch.
+        H.postDelayed(new Runnable() { public void run() {
+            try { if (on()) { openTab(); closeTab(); } } catch (Throwable t) { }
+        } }, 3000);
     }
 
     // ================================================================ 1. window rect springs
@@ -280,8 +280,15 @@ class HyperTrans {
         Hook.log(T + "hooked QuickstepTransitionManager.getLauncherContentAnimator");
     }
 
+    static SpringInterp siCache;       // SpringInterp's constructor runs ~750 exp/cos steps: reuse per response value
+    static SpringInterp homeInterp(double resp) {
+        SpringInterp c = siCache;
+        if (c == null || c.r != resp) { c = new SpringInterp(1.0, resp); siCache = c; }
+        return c;
+    }
+
     static void reshapeContent(final AnimatorSet set, final boolean opening) {
-        final SpringInterp si = new SpringInterp(1.0, g("aodwp_ht_home_resp", 350) / 1000.0);
+        final SpringInterp si = homeInterp(g("aodwp_ht_home_resp", 350) / 1000.0);
         final float small = g("aodwp_ht_home_scale", 95) / 100f;
         final boolean doAlpha = g("aodwp_ht_homealpha", 1) != 0;
         ArrayList<Animator> kids = new ArrayList<Animator>(set.getChildAnimations());
@@ -361,6 +368,8 @@ class HyperTrans {
     // ================================================================ 4. wallpaper zoom follower (damping 1.05, response .6 / .7)
     static boolean zInit, zRun; static float zCur, zVel, zTgt; static long zLast;
     static Object zWm; static IBinder zTok; static Member zMethod;
+    static Method zInvoke;                          // XposedBridge.invokeOriginalMethod, resolved once
+    static final Object[] zArgs = new Object[2];    // reused (UI thread only)
 
     static void hookWallpaperZoom() throws Throwable {
         XposedHelpers.findAndHookMethod(WallpaperManager.class, "setWallpaperZoomOut", IBinder.class, float.class, new XC_MethodHook() {
@@ -394,7 +403,9 @@ class HyperTrans {
                 boolean done = Math.abs(zCur - zTgt) < 0.0015 && Math.abs(zVel) < 0.01;
                 if (done) { zCur = zTgt; zVel = 0; }
                 float v = Math.max(0f, Math.min(1f, zCur));
-                XposedBridge.class.getMethod("invokeOriginalMethod", Member.class, Object.class, Object[].class).invoke(null, zMethod, zWm, new Object[]{zTok, v});
+                if (zInvoke == null) zInvoke = XposedBridge.class.getMethod("invokeOriginalMethod", Member.class, Object.class, Object[].class);
+                zArgs[0] = zTok; zArgs[1] = v;
+                zInvoke.invoke(null, zMethod, zWm, zArgs);
                 if (done) { zRun = false; return; }
                 Choreographer.getInstance().postFrameCallback(this);
             } catch (Throwable t) { zRun = false; Hook.log(T + "zoom frame: " + t); }
