@@ -1,0 +1,15 @@
+# build output and signing material: never commit
+out/
+*.apk
+*.keystore
+*.jks
+*.p12
+# OEM-derived or large binaries kept out of the public repo (see assets/README.md)
+assets/*
+!assets/GlassClock.ttf
+!assets/GlassClock_OFL.txt
+!assets/README.md
+libs/
+*.onnx
+__pycache__/
+*.pyc

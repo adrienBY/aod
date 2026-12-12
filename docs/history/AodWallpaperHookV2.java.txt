@@ -1,0 +1,55 @@
+// DRAFT v2: check class/method names with jadx on the device's SystemUI.apk before building.
+package com.adrien.aodwallpaper;
+
+import android.view.WindowManager;
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XC_MethodReplacement;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+public class Hook implements IXposedHookLoadPackage {
+    private static final int FLAG_SHOW_WALLPAPER = 0x100000;
+
+    @Override
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
+        if (!"com.android.systemui".equals(lp.packageName)) return;
+        ClassLoader cl = lp.classLoader;
+
+        // (a) Skip the unlocked screen-off light-reveal animation, so locking from home/apps
+        //     takes the same path as locking from the lock screen (the path that works).
+        try {
+            XposedHelpers.findAndHookMethod(
+                "com.android.systemui.statusbar.phone.UnlockedScreenOffAnimationController", cl,
+                "shouldPlayUnlockedScreenOffAnimation", XC_MethodReplacement.returnConstant(false));
+        } catch (Throwable t) { XposedBridge.log("AODWP: (a) not found: " + t); }
+
+        // (b) Keep the wallpaper window visible while dozing with AOD on, even if the reveal scrim
+        //     reports opaque (v1 required !opaque, which broke the home-screen lock path).
+        XposedHelpers.findAndHookMethod(
+            "com.android.systemui.shade.NotificationShadeWindowControllerImpl", cl,
+            "applyKeyguardFlags", "com.android.systemui.shade.NotificationShadeWindowState",
+            new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    Object s = p.args[0];
+                    boolean dozing = XposedHelpers.getBooleanField(s, "dozing");
+                    boolean backdrop = XposedHelpers.getBooleanField(s, "mediaBackdropShowing");
+                    Object dp = XposedHelpers.getObjectField(p.thisObject, "mDozeParameters");
+                    boolean aod = (Boolean) XposedHelpers.callMethod(dp, "getAlwaysOn");
+                    if (dozing && aod && !backdrop) {
+                        WindowManager.LayoutParams lpc = (WindowManager.LayoutParams)
+                            XposedHelpers.getObjectField(p.thisObject, "mLpChanged");
+                        lpc.flags |= FLAG_SHOW_WALLPAPER;
+                    }
+                }
+            });
+
+        // (c) Fallback if (a) isn't enough: make the LightRevealScrim transparent while dozing.
+        //     Method name to confirm in fp\jx8 LightRevealScrim.java (setRevealAmount / revealAmount setter).
+        // XposedHelpers.findAndHookMethod("com.android.systemui.statusbar.LightRevealScrim", cl,
+        //     "setRevealAmount", float.class, new XC_MethodHook() {
+        //         @Override protected void beforeHookedMethod(MethodHookParam p) { if (isDozingAod) p.args[0] = 1f; }
+        //     });
+    }
+}
