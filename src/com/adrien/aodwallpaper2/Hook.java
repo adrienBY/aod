@@ -93,6 +93,7 @@ public class Hook implements IXposedHookLoadPackage {
                             Application app = (Application) p.args[0];
                             Shot.register(app);
                             try { Scene.register(app); } catch (Throwable t) { log("scene reg: " + t); }
+                            try { ShadeDim.register(app); } catch (Throwable t) { log("shadedim reg: " + t); }
                             FpDrop.boot(app);
                             if (Settings.Secure.getInt(app.getContentResolver(), KEY, 0) != 1)
                                 Settings.Secure.putInt(app.getContentResolver(), KEY, 1);
@@ -253,6 +254,8 @@ public class Hook implements IXposedHookLoadPackage {
         } catch (Throwable t) { log("kgwp hook: " + t); }
         // 8b) v77: SystemUI owns the whole screen-off scene (home fade + wallpaper dim + finish), see Scene.java
         try { Scene.install(cl); } catch (Throwable t) { log("scene install: " + t); }
+        try { ShadeDim.install(cl); } catch (Throwable t) { log("shadedim install: " + t); }
+        try { Scene.installScrim(cl); } catch (Throwable t) { log("scene scrim: " + t); }
         try { Scene.installDebug(cl); } catch (Throwable t) { log("scene dbg: " + t); }
 
         // 9) Debug (aodwp_dbg=1): scrim colours + light reveal amount, deduped.
@@ -381,7 +384,15 @@ public class Hook implements IXposedHookLoadPackage {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
                         if (BLANK.get() == p.thisObject) { BLANK.set(null); try { XposedHelpers.setBooleanField(p.thisObject, "mDisplayRequiresBlanking", true); } catch (Throwable ignored) {} }
                         try {
-                            if (!"AOD".equals(((Enum<?>) p.thisObject).name())) return;
+                            String st = ((Enum<?>) p.thisObject).name();
+                            // v77f: while our in-shade dim is live it IS the wallpaper dim: the keyguard/AOD behind scrim stays clear
+                            if (ShadeDim.active() && ("KEYGUARD".equals(st) || "AOD".equals(st))) {
+                                XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", 0f);
+                                try { AodDim.set(p.thisObject, "mAnimationDuration", Long.valueOf(0L)); } catch (Throwable ignored) {}
+                                log("shadedim: " + st + " behind scrim -> 0 (shade dim " + ShadeDim.level + ")");
+                                if ("KEYGUARD".equals(st)) return;
+                            }
+                            if (!"AOD".equals(st)) return;
                             float f = XposedHelpers.getFloatField(p.thisObject, "mFrontAlpha");
                             if (f != 0f) { log("AOD front scrim " + f + " -> 0"); XposedHelpers.setFloatField(p.thisObject, "mFrontAlpha", 0f); }
                             // v74: locking from an unlocked screen: no momentary black blank of the display (the black flash)
@@ -390,7 +401,9 @@ public class Hook implements IXposedHookLoadPackage {
                             }
                             // v74: non-super wallpapers just DIM on the AOD (stock puts an opaque black behind-scrim over them)
                             int dim = Lucent.g("aodwp_aod_dim", 50);
-                            if (dim >= 0 && dim < 100 && !AodDim.superWallpaper()) {
+                            if (ShadeDim.active()) { /* v77f: dim lives in the shade */ }
+                            else if (dim >= 0 && dim < 100 && !AodDim.superWallpaper()) {
+                                log("AOD dim via behind scrim " + dim + "%");
                                 XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", dim / 100f);
                                 try { AodDim.set(p.thisObject, "mBehindTint", Integer.valueOf(0xff000000)); } catch (Throwable ignored) {}
                                 long dur = Math.max(0, Lucent.g("aodwp_aod_dim_ms", 700));
@@ -855,6 +868,28 @@ class Sys {
     static boolean done, bypass, busy;
     static long busyAt;                       // watchdog: a stuck "busy" would swallow every power press
     static volatile long wpKeepUntil;
+    static volatile Runnable pendingSleep;
+    static boolean doneReg;
+
+    /** v77e: SystemUI tells us when its screen-off scene has ended; the real sleep follows (the timer is only the cap). */
+    static void doneReceiver(Context c, final android.os.Handler h) {
+        if (doneReg) return; doneReg = true;
+        try {
+            c.registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(Context cc, Intent i) {
+                    try {
+                        Runnable r = pendingSleep;
+                        int w = Math.max(0, Math.min(1500, i.getIntExtra("wait", 30)));
+                        Hook.log("SCENE_DONE received, pendingSleep=" + (r != null) + " -> sleep in " + w + " ms (t=" + android.os.SystemClock.uptimeMillis() + ")");
+                        if (r == null) return;
+                        h.removeCallbacks(r);
+                        h.postDelayed(r, w);
+                    } catch (Throwable t) { Hook.log("scene done recv: " + t); }
+                }
+            }, new IntentFilter(Scene.ACTION_DONE), Context.RECEIVER_EXPORTED);
+            Hook.log("SCENE_DONE receiver ok");
+        } catch (Throwable t) { doneReg = false; Hook.log("scene done reg: " + t); }
+    }
 
     static int g(Context c, String k, int d) {
         try { return android.provider.Settings.Global.getInt(c.getContentResolver(), k, d); } catch (Throwable t) { return d; }
@@ -875,7 +910,7 @@ class Sys {
                         if (android.provider.Settings.Secure.getInt(c.getContentResolver(), "doze_always_on", 0) != 1) return;
                         if (g(c, "aodwp_power_seq", 1) != 1) return;
                         final boolean own = g(c, "aodwp_lock_owner", 1) == 1;
-                        final int kgMs = g(c, "aodwp_kg_ms", own ? 20 : 370), sleepMs = g(c, "aodwp_sleep_ms", own ? 720 : 430);
+                        final int kgMs = g(c, "aodwp_kg_ms", own ? 20 : 370), sleepMs = own ? g(c, "aodwp_sleep_cap_ms", 1500) : g(c, "aodwp_sleep_ms", 430);   // owner: SystemUI says when the scene is over (SCENE_DONE); this is the cap
                         wpKeepUntil = g(c, "aodwp_wpkeep", 1) == 1 ? android.os.SystemClock.uptimeMillis() + sleepMs + 700 : 0;
                         final Object[] args = p.args.clone();
                         android.os.Handler h = (android.os.Handler) XposedHelpers.getObjectField(o, "mHandler");
@@ -889,7 +924,10 @@ class Sys {
                         h.postDelayed(new Runnable() { public void run() {
                             try { Hook.log("lockNow t=" + android.os.SystemClock.uptimeMillis()); Wp.call(o, "lockNow", (Object) null); } catch (Throwable t) { Hook.log("lockNow: " + t); }
                         } }, kgMs);
-                        h.postDelayed(new Runnable() { public void run() {
+                        final android.os.Handler hh = h;
+                        pendingSleep = new Runnable() { public void run() {
+                            pendingSleep = null;
+                            if (wpKeepUntil != 0) wpKeepUntil = android.os.SystemClock.uptimeMillis() + 700;
                             busy = false; bypass = true;
                             try {
                                 args[0] = android.os.SystemClock.uptimeMillis();
@@ -897,7 +935,9 @@ class Sys {
                                 Wp.call(o, "sleepDefaultDisplayFromPowerButton", args);
                             } catch (Throwable t) { Hook.log("sleep: " + t); }
                             bypass = false;
-                        } }, sleepMs);
+                        } };
+                        h.postDelayed(pendingSleep, sleepMs);
+                        if (own) doneReceiver(c, hh);
                         p.setResult(Boolean.TRUE);
                         Hook.log("power seq: kg " + kgMs + "ms, sleep " + sleepMs + "ms");
                     } catch (Throwable t) { busy = false; Hook.log("power hook: " + t); }

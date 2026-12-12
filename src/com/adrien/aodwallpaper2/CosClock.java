@@ -455,6 +455,23 @@ final class CosClock {
     static volatile long unlockAt, goneAt;
     /** v77: start (power press) of SystemUI's screen-off scene (Scene.java): the AOD clock plays its appear animation from here, while the display is still on. */
     static volatile long sceneAt;
+
+    /** Product of the view's and all its parents' alpha (0 if any is not VISIBLE or the window is not visible). */
+    static float effAlpha(android.view.View v) {
+        try {
+            if (v.getWindowVisibility() != android.view.View.VISIBLE) return 0f;
+            float a = 1f;
+            Object p = v;
+            while (p instanceof android.view.View) {
+                android.view.View x = (android.view.View) p;
+                if (x.getVisibility() != android.view.View.VISIBLE) return 0f;
+                a *= x.getAlpha();
+                if (a < 0.01f) return 0f;
+                p = x.getParent();
+            }
+            return a;
+        } catch (Throwable t) { return 1f; }
+    }
     static java.lang.ref.WeakReference<View> lockView;
     static final android.view.animation.PathInterpolator UNLOCK_EASE = new android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f);
     static void onUnlock() {
@@ -521,7 +538,7 @@ final class CosClock {
             else {
                 if (s.sceneSeen != sa) {
                     s.sceneSeen = sa; s.slept = false; s.appear = true; s.goneSeen = goneAt;
-                    s.wake = -1f; s.wT0 = 0; s.fxActive = false; s.small = -1f; s.fadeAt = sa;
+                    s.wake = -1f; s.wT0 = 0; s.fxActive = false; s.small = -1f; s.fadeAt = Math.max(sa, SystemClock.uptimeMillis() - 16);   // v77g: fade from the first VISIBLE frame (the shade shows ~0.5 s in)
                 }
                 if (!awake) s.slept = true;
                 hold = !s.slept;
@@ -540,6 +557,9 @@ final class CosClock {
             // v76: OxygenOS 16 PanoramicScreenOffAnimFromUnlock: 60 ms delay, then alpha 0->1 on the 320 spring and scale
             // 1.10 -> 0.95 on the soft 110 spring, 700 ms (we end at our own size: start 1.10/0.95 = 116 %).
             boolean oos = Lucent.g("aodwp_lockfx", 1) == 1 && Lucent.g("aodwp_lockfx_style", 1) == 1;
+            // v77j: the lock screen draws the clock while a parent is still at alpha 0 / not shown (~0.5 s): hold the
+            // fade's start until the clock is really visible, so it fades in instead of popping in fully faded-in
+            if (oos && sceneAt != 0 && effAlpha(v) < 0.5f) s.fadeAt = Math.max(s.fadeAt, SystemClock.uptimeMillis());
             float t = (SystemClock.uptimeMillis() - s.fadeAt - Lucent.g("aodwp_cos_clock_fadein_delay", oos ? 60 : 0))
                     / (float) Math.max(1, Lucent.g("aodwp_cos_clock_fadein_ms", oos ? 700 : 550));
             if (t >= 1f) s.fadeAt = 0;

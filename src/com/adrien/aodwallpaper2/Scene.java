@@ -37,14 +37,18 @@ import java.util.ArrayList;
  * took over before removing the dim layer), aodwp_scene_force_ms (350 = no transition by then: launcher fades itself).
  */
 final class Scene {
-    static final String ACTION = "fr.adrien.aodwp.SCENE";
+    static final String ACTION = "fr.adrien.aodwp.SCENE", ACTION_DONE = "fr.adrien.aodwp.SCENE_DONE";
     static final int FLAG_APPEAR_A = 0x800, FLAG_APPEAR_B = 0x8000;
 
     static volatile long stampAt;          // power press (system_server uptime), 0 = none
     static volatile long startedAt, endedAt;
     static volatile Run cur;               // the running scene (shell thread)
-    static volatile SurfaceControl heldMask;
-    static volatile float heldAlpha;
+    static volatile SurfaceControl maskSC;         // our SurfaceControl dim layer (early part of the scene, until the scrim view takes over)
+    static volatile float floorAlpha;              // v77e: minimum alpha forced on the shade's scrim_behind view (the AOD dim lives there)
+    static volatile float rawBehind;               // last alpha the ScrimController itself set on scrim_behind
+    static volatile boolean aodPending;
+    static java.lang.ref.WeakReference<android.view.View> behindRef;
+    static final java.util.WeakHashMap<android.view.View, Boolean> NOT_BEHIND = new java.util.WeakHashMap<>();
     static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     static int g(String k, int d) { return Lucent.g(k, d); }
@@ -87,8 +91,7 @@ final class Scene {
                 if (startedAt >= st || stampAt != st) return;
                 Hook.log("scene: no keyguard-appearing transition " + g("aodwp_scene_force_ms", 350) + " ms after the press -> launcher fades itself");
                 try { CosClock.sceneAt = st; } catch (Throwable ignored) {}
-                Intent i = new Intent(Home.ACTION_OUT).setPackage("com.nothing.launcher").putExtra("force", true);
-                c.sendBroadcast(i);
+                forceLauncher();
             } catch (Throwable t) { Hook.log("scene force: " + t); }
         } }, Math.max(100, g("aodwp_scene_force_ms", 350)));
     }
@@ -150,7 +153,7 @@ final class Scene {
         if (p.args.length != 5 || p.args[1] == null || !p.args[1].getClass().getName().equals("android.window.TransitionInfo")) return;
         Object info = p.args[1];
         int type = (Integer) XposedHelpers.callMethod(info, "getType"), flags = (Integer) XposedHelpers.callMethod(info, "getFlags");
-        boolean appear = (flags & FLAG_APPEAR_A) != 0 || (flags & FLAG_APPEAR_B) != 0;
+        boolean appear = ((flags & FLAG_APPEAR_A) != 0 || (flags & FLAG_APPEAR_B) != 0) && (flags & 0x100) == 0;   // 0x100 = going away (an unlock is 0x900): never ours
         java.util.List<?> changes = (java.util.List<?>) XposedHelpers.callMethod(info, "getChanges");
         long n = now();
         boolean inter = interactive();
@@ -224,7 +227,21 @@ final class Scene {
         r.begin();
     }
 
+    static boolean freshStamp() { return stampAt != 0 && now() - stampAt < 2500; }
+
+    /** SystemUI -> system_server: the scene is over, the real sleep may follow after waitMs. */
+    static void sendDone(int waitMs, String why) {
+        try {
+            Context c = Lucent.ctx();
+            if (c == null) return;
+            c.sendBroadcast(new Intent(ACTION_DONE).putExtra("wait", waitMs));
+            Hook.log("scene: SCENE_DONE sent to system_server (" + why + ", sleep in " + waitMs + " ms) t=" + now());
+        } catch (Throwable t) { Hook.log("scene done: " + t); }
+    }
+
     static void forceLauncher() {
+        if (!freshStamp()) { Hook.log("scene: no fresh power-press stamp -> launcher left alone"); return; }
+        sendDone(g("aodwp_scene_fallback_sleep_ms", 750), "launcher fallback");
         try {
             Context c = Lucent.ctx();
             if (c != null) c.sendBroadcast(new Intent(Home.ACTION_OUT).setPackage("com.nothing.launcher").putExtra("force", true));
@@ -254,13 +271,19 @@ final class Scene {
             startedAt = n; endedAt = 0;
             t0 = n; try { CosClock.sceneAt = n; } catch (Throwable ignored) {}   // AOD clock: 60 ms after the scene's own start
             dur = Math.max(200, g("aodwp_scene_ms", 700));
-            int d = g("aodwp_aod_dim", 50);
+            int d = g("aodwp_scene_dim", 43);
             dim = (d >= 0 && d < 100) ? d / 100f : 0f;
             int mm = g("aodwp_scene_mask", 1);
-            boolean useMask = dim > 0f && mm != 0 && (mm == 2 || !AodDim.superWallpaper()) && (!walls.isEmpty() || rootLeash != null);
+            boolean dimOn = dim > 0f && mm != 0 && (mm == 2 || !AodDim.superWallpaper());
+            boolean shade = dimOn && ShadeDim.on() && walls.isEmpty();   // v77h: a wallpaper-borne mask carries the dim by itself
+            if (shade) ShadeDim.start(n, dur, dim);
+            maskDim = dim; maskOnWall = !walls.isEmpty();
+            boolean useMask = dimOn && (!walls.isEmpty() || rootLeash != null);   // v77g: always: it carries the dim until the shade shows
             Looper lp = Looper.myLooper();
             h = new Handler(lp != null ? lp : Looper.getMainLooper());
-            if (useMask) try { mask = makeMask(); } catch (Throwable t) { Hook.log("scene mask: " + t); mask = null; }
+            if (useMask) try { mask = makeMask(); maskSC = mask; } catch (Throwable t) { Hook.log("scene mask: " + t); mask = null; }
+            floorAlpha = 0f; aodPending = false; maskReleased = false; releasedFloor = false;
+            if (dimOn && !shade) startPump(dimOn);
             try {
                 for (SurfaceControl w : walls) if (w.isValid()) { XposedHelpers.callMethod(tx, "show", w); tx.setAlpha(w, 1f); }
                 tx.apply();
@@ -360,13 +383,15 @@ final class Scene {
                     for (SurfaceControl w : walls) if (w.isValid()) { XposedHelpers.callMethod(finishT, "show", w); finishT.setAlpha(w, 1f); }
                 }
             } catch (Throwable t) { Hook.log("scene finishT: " + t); }
-            if (mask != null) { heldMask = mask; heldAlpha = dim; MAIN.postDelayed(FAILSAFE, 6000); }
+            MAIN.removeCallbacks(FAILSAFE); MAIN.postDelayed(FAILSAFE, 2500 + 700);
+            sendDone(Math.max(0, g("aodwp_scene_sleep_after_ms", 30)), "scene end");
+            if (aodPending) { aodPending = false; handover(); }
             endedAt = now();
             if (cur == this) cur = null;
             try {
                 Method m = cbI.getMethod("onTransitionFinished", Class.forName("android.window.WindowContainerTransaction"));
                 m.invoke(realCb, runnerWct);
-                Hook.log("scene: shell finish called (" + why + ") held mask=" + (mask != null) + " t=" + endedAt);
+                Hook.log("scene: shell finish called (" + why + ") mask=" + (mask != null) + " floor=" + floorAlpha + " t=" + endedAt);
             } catch (Throwable t) { Hook.log("scene shell finish: " + t); }
         }
     }
@@ -390,6 +415,20 @@ final class Scene {
                     } catch (Throwable ignored) {}
                 }
             });
+            for (String ln : new String[]{"lambda$new$0", "lambda$new$1", "lambda$new$3"}) {
+                final String lname = ln;
+                XposedBridge.hookAllMethods(sc, ln, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        try {
+                            if (!recent() || p.args.length < 1) return;
+                            String k = lname + " " + p.args[0];
+                            if (k.equals(last.get(lname))) return;
+                            last.put(lname, k);
+                            Hook.log("scene dbg scrim flow " + k + " t=" + now());
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            }
             XposedBridge.hookAllMethods(sc, "transitionTo", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     try { if (recent() && p.args.length > 0 && p.args[0] instanceof Enum) Hook.log("scene dbg scrim state -> " + ((Enum<?>) p.args[0]).name() + " t=" + now()); } catch (Throwable ignored) {}
@@ -400,37 +439,192 @@ final class Scene {
             Class<?> dm = XposedHelpers.findClassIfExists("com.android.systemui.doze.DozeMachine", cl);
             if (dm != null) XposedBridge.hookAllMethods(dm, "transitionTo", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    try { if (p.args.length > 0 && p.args[0] instanceof Enum) ShadeDim.onDoze(((Enum<?>) p.args[0]).name()); } catch (Throwable ignored) {}
                     try { if (recent() && p.args.length > 0 && p.args[0] instanceof Enum) Hook.log("scene dbg doze -> " + ((Enum<?>) p.args[0]).name() + " t=" + now()); } catch (Throwable ignored) {}
                 }
             });
         } catch (Throwable t) { Hook.log("scene dbg doze: " + t); }
     }
 
-    // ---------------------------------------------------------------- hand-over to the AOD scrim
-    static final Runnable FAILSAFE = new Runnable() { public void run() { release("failsafe 6 s"); } };
+    // ---------------------------------------------------------------- the dim: scrim_behind floor + early SurfaceControl layer
+    static boolean maskReleased, pumpOn;
 
-    static boolean maskLive() { return heldMask != null; }
+    static android.view.View behind() { java.lang.ref.WeakReference<android.view.View> r = behindRef; return r == null ? null : r.get(); }
 
-    /** AOD ScrimState.prepare ran: the scrim jumps straight to the dim (caller zeroes its animation); drop our layer after a few frames. */
-    static void handover() {
-        if (heldMask == null) return;
-        Hook.log("scene: AOD scrim took over at dim " + heldAlpha + " (t=" + now() + "), removing dim layer in " + g("aodwp_scene_hand", 3) + " frames");
-        MAIN.removeCallbacks(FAILSAFE);
-        final int n = Math.max(0, g("aodwp_scene_hand", 3));
-        final Choreographer c = Choreographer.getInstance();
-        c.postFrameCallback(new Choreographer.FrameCallback() {
-            int k = 0;
-            @Override public void doFrame(long ns) {
-                if (++k > n) release("AOD scrim handover"); else c.postFrameCallback(this);
-            }
-        });
+    static boolean isBehind(android.view.View v) {
+        java.lang.ref.WeakReference<android.view.View> r = behindRef;
+        if (r != null && r.get() == v) return true;
+        if (NOT_BEHIND.containsKey(v)) return false;
+        boolean b = false;
+        try { b = "scrim_behind".equals(v.getResources().getResourceEntryName(v.getId())); } catch (Throwable ignored) {}
+        if (b) { behindRef = new java.lang.ref.WeakReference<>(v); Hook.log("scene: scrim_behind view found " + v.getWidth() + "x" + v.getHeight()); }
+        else NOT_BEHIND.put(v, Boolean.TRUE);
+        return b;
     }
 
-    static synchronized void release(String why) {
-        SurfaceControl m = heldMask;
-        if (m == null) return;
-        heldMask = null;
+    static void installScrim(ClassLoader cl) {
+        try {
+            Class<?> sv = XposedHelpers.findClass("com.android.systemui.scrim.ScrimView", cl);
+            XposedBridge.hookAllMethods(sv, "setViewAlpha", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.args.length != 1 || !(p.args[0] instanceof Float)) return;
+                        android.view.View v = (android.view.View) p.thisObject;
+                        if (!isBehind(v)) return;
+                        float a = (Float) p.args[0];
+                        if (a != rawBehind && recent() && g("aodwp_dbg", 0) != 2) {
+                            long o = stampAt != 0 ? stampAt : startedAt;
+                            Hook.log("scene dbg scrim_behind raw alpha " + String.format("%.3f", a) + " floor " + String.format("%.3f", floorAlpha) + " t=" + now() + " (+" + (now() - o) + ")");
+                        }
+                        if (!pushing) rawBehind = a;
+                        float fl = floorAlpha;
+                        if (fl > a) p.args[0] = fl;
+                    } catch (Throwable ignored) {}
+                }
+            });
+            XposedBridge.hookAllMethods(sv, "onDraw", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (floorAlpha <= 0.02f || maskSC == null || maskReleased) return;
+                        android.view.View v = (android.view.View) p.thisObject;
+                        if (!isBehind(v)) return;
+                        float applied = (Float) XposedHelpers.callMethod(v, "getViewAlpha");
+                        if (applied < floorAlpha * 0.9f) return;
+                        maskReleased = true;
+                        final int n = Math.max(0, g("aodwp_scene_hand", 2));
+                        Hook.log("scene: scrim_behind drawn at alpha " + applied + " (first shade frame, t=" + now() + ") -> dim layer removed in " + n + " frames");
+                        afterFrames(n, new Runnable() { public void run() { releaseMask("scrim_behind visible"); } });
+                    } catch (Throwable ignored) {}
+                }
+            });
+            Hook.log("scene scrim hooks ok");
+        } catch (Throwable t) { Hook.log("scene scrim hooks: " + t); }
+    }
+
+    static volatile boolean pushing;
+    /** Re-applies the controller's alpha through our floor (main thread). */
+    static void push() {
+        android.view.View v = behind();
+        if (v == null) return;
+        try {
+            pushing = true;
+            XposedHelpers.callMethod(v, "setViewAlpha", rawBehind);
+        } catch (Throwable t) { Hook.log("scene push: " + t); }
+        finally { pushing = false; }
+    }
+
+    static void afterFrames(final int n, final Runnable r) {
+        MAIN.post(new Runnable() { public void run() {
+            final Choreographer c = Choreographer.getInstance();
+            c.postFrameCallback(new Choreographer.FrameCallback() {
+                int k = 0;
+                @Override public void doFrame(long ns) { if (++k > n) r.run(); else c.postFrameCallback(this); }
+            });
+        } });
+    }
+
+    /** Main-thread frame pump: same spring and t0 as the SurfaceControl side; drives the scrim floor + probes. */
+    static void startPump(boolean dimOn) {
+        final Run r = cur;
+        if (r == null) return;
+        MAIN.post(new Runnable() { public void run() {
+            final Choreographer c = Choreographer.getInstance();
+            pumpOn = true;
+            c.postFrameCallback(new Choreographer.FrameCallback() {
+                long lastProbe;
+                @Override public void doFrame(long ns) {
+                    long ms = ns / 1000000L;
+                    float f = (ms - r.t0) / r.dur;
+                    boolean over = f >= 1f || r.finished;
+                    float a = over ? 1f : OSpring.ALPHA.getInterpolation(f < 0f ? 0f : f);
+                    if (floorAlpha != 0f || f > -1f) {
+                        if (!releasedFloor) { floorAlpha = r.dim * a; push(); }
+                    }
+                    if (ms - lastProbe >= 50 || over) { lastProbe = ms; probe(f, over); }
+                    if (!over) c.postFrameCallback(this);
+                }
+            });
+        } });
+    }
+
+    static boolean releasedFloor;
+    static void probe(float f, boolean over) {
+        try {
+            android.view.View v = behind();
+            String s = "scene probe f=" + String.format("%.2f", f) + " floor=" + String.format("%.3f", floorAlpha) + " raw=" + String.format("%.3f", rawBehind);
+            if (v != null) s += " behind[applied=" + XposedHelpers.callMethod(v, "getViewAlpha") + " shown=" + v.isShown() + " winVis=" + v.getWindowVisibility() + " rootVis=" + v.getRootView().getVisibility() + "]";
+            else s += " behind=?";
+            android.view.View cv = CosClock.lockView == null ? null : CosClock.lockView.get();
+            if (cv != null) s += " clock[shown=" + cv.isShown() + " vis=" + cv.getVisibility() + " a=" + cv.getAlpha() + " win=" + cv.getWindowVisibility() + "]";
+            SurfaceControl m = maskSC;
+            s += " mask=" + (m != null && m.isValid()) + " t=" + now();
+            Hook.log(s);
+        } catch (Throwable t) { Hook.log("scene probe: " + t); }
+    }
+
+    static final Runnable FAILSAFE = new Runnable() { public void run() { releaseMask("failsafe"); releaseFloor("failsafe"); } };
+
+    static boolean maskLive() { return floorAlpha > 0f || maskSC != null; }
+
+    /** AOD ScrimState.prepare ran: the scrim jumps straight to its dim (caller zeroes its animation); our floor can go once it has. */
+    static void handover() {
+        if (!maskLive()) return;
+        Run r = cur;
+        if (r != null && !r.sceneDone) { aodPending = true; Hook.log("scene: AOD scrim state came during the scene (t=" + now() + "), handover deferred"); return; }
+        Hook.log("scene: AOD scrim state took over (t=" + now() + "), raw=" + rawBehind + " floor=" + floorAlpha);
         MAIN.removeCallbacks(FAILSAFE);
+        MAIN.post(new Runnable() { public void run() {
+            final Choreographer c = Choreographer.getInstance();
+            c.postFrameCallback(new Choreographer.FrameCallback() {
+                int k = 0;
+                @Override public void doFrame(long ns) {
+                    k++;
+                    if ((rawBehind >= floorAlpha - 0.02f && k >= Math.max(1, g("aodwp_scene_hand", 2))) || k > 60) {
+                        Hook.log("scene: handover done after " + k + " frames, raw=" + rawBehind + " floor=" + floorAlpha);
+                        releaseMask("AOD handover"); releaseFloor("AOD handover");
+                    } else c.postFrameCallback(this);
+                }
+            });
+        } });
+    }
+
+    static void releaseFloor(String why) {
+        if (floorAlpha == 0f && !pumpOn) return;
+        releasedFloor = true; floorAlpha = 0f; pumpOn = false;
+        MAIN.post(new Runnable() { public void run() { push(); } });
+        Hook.log("scene: scrim floor released (" + why + ") raw=" + rawBehind + " t=" + now());
+    }
+
+    static volatile float maskDim; static volatile boolean maskOnWall;
+
+    /** v77h: DOZE_AOD: Nothing's AOD dim fades in (~130 ms): fade our wallpaper-borne mask out in step, then remove it. */
+    static void fadeMaskOut(final long ms) {
+        final SurfaceControl m = maskSC;
+        if (m == null || !maskOnWall) return;
+        final long a0 = now() + Math.max(0, g("aodwp_scene_mask_aod_delay", 170));   // Nothing's AOD dim starts ~120 ms after DOZE_AOD
+        final float from = maskDim;
+        final SurfaceControl.Transaction tx = new SurfaceControl.Transaction();
+        Hook.log("scene: mask fade-out over " + ms + " ms (AOD dim takes over)");
+        MAIN.post(new Runnable() { public void run() {
+            Choreographer.getInstance().postFrameCallback(new Choreographer.FrameCallback() {
+                @Override public void doFrame(long ns) {
+                    try {
+                        if (maskSC != m || !m.isValid()) return;
+                        float f = ms <= 0 ? 1f : (now() - a0) / (float) ms;
+                        float a = from * (1f - ShadeDim.OUT.getInterpolation(Math.max(0f, Math.min(1f, f))));
+                        tx.setAlpha(m, a); tx.apply();
+                        if (f >= 1f) releaseMask("AOD dim took over");
+                        else Choreographer.getInstance().postFrameCallback(this);
+                    } catch (Throwable t) { Hook.log("scene mask fade: " + t); releaseMask("fade error"); }
+                }
+            });
+        } });
+    }
+
+    static synchronized void releaseMask(String why) {
+        SurfaceControl m = maskSC;
+        if (m == null) return;
+        maskSC = null;
         try {
             SurfaceControl.Transaction t = new SurfaceControl.Transaction();
             try { XposedHelpers.callMethod(t, "remove", m); }
@@ -443,8 +637,11 @@ final class Scene {
 
     /** Keyguard going away / wake: drop everything that is still around. */
     static void abortAll(String why) {
+        try { ShadeDim.release(Math.max(0, g("aodwp_scene_dim_out_ms", 260))); } catch (Throwable ignored) {}
         try { CosClock.sceneAt = 0; } catch (Throwable ignored) {}
-        stampAt = 0;
-        release(why);
+        stampAt = 0; aodPending = false;
+        MAIN.removeCallbacks(FAILSAFE);
+        releaseMask(why);
+        releaseFloor(why);
     }
 }
