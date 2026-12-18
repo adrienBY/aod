@@ -306,6 +306,11 @@ class HyperUnlock {
 
     /** Lock: the reverse flight (items back toward the camera, fading + blurring). */
     static boolean out(View root) {
+        if (CosUnlock.on() && Lucent.g("aodwp_lock_reverse", 1) == 1) {     // v79: the real reverse of the unlock
+            try { root.animate().cancel(); root.setScaleX(1f); root.setScaleY(1f); root.setAlpha(1f); } catch (Throwable ignored) {}
+            pendingIn = false;
+            if (CosUnlock.out(root)) return true;
+        }
         int ms = Lucent.g("aodwp_hu_fade_ms", 200);
         if (ms <= 0) return true;                        // no lock animation at all
         try {

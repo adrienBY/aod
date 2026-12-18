@@ -40,7 +40,7 @@ final class LockFx {
     static boolean superWallpaper(View v) {
         try {
             WallpaperInfo wi = WallpaperManager.getInstance(v.getContext()).getWallpaperInfo();
-            return wi != null && wi.getPackageName() != null && wi.getPackageName().startsWith("com.miui.miwallpaper");
+            return wi != null && wi.getPackageName() != null && (wi.getPackageName().startsWith("com.miui.miwallpaper") || "com.adrien.aodwallpaper2.LiveWall".equals(wi.getServiceName()));
         } catch (Throwable t) { return false; }
     }
 
@@ -48,6 +48,7 @@ final class LockFx {
     static boolean out(final View root) {
         try {
             if (!on() || !(root instanceof ViewGroup) || ((ViewGroup) root).getChildCount() == 0) return false;
+            if (seq && !force && ownerOn() && Lucent.g("aodwp_lock_reverse", 1) == 1) return false;   // v79: Home.out -> reverse unlock
             if (seq && !force && ownerOn()) {
                 // v77: SystemUI owns the whole scene (the closing home leash fades there): the launcher view stays untouched
                 Hook.log("lockfx out: SystemUI owns the scene, launcher view untouched (t=" + android.os.SystemClock.uptimeMillis() + ")");

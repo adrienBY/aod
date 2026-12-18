@@ -21,10 +21,12 @@ import android.view.View;
  *    and a soft shadow falls on the other side
  * Settings: aodwp_clock_scene_src 0 = WallpaperManager when possible (default), 1 = always capture.
  * Cheap by design: a plain image wallpaper is read once from WallpaperManager (no capture); a live one is captured at
- * screen/16 at most once per second (every 4 s on AOD), on a background thread, never while anything animates, and the
+ * screen/16 at most every 2 s (never on AOD once a snapshot exists), on a background thread, never while anything animates, and the
  * worker sleeps when the clock stops drawing. The GPU crossfades (0.4 s) between the last two snapshots.
  */
 final class SceneLight {
+    // v82: about half the texture reads of v59 (shadow 9 -> 5 taps and skipped under opaque glyph pixels,
+    // edge ring 8 -> 4 taps, second wallpaper snapshot only read during its 0.4 s crossfade, no sin() dither).
     static final String LIGHT =
         "uniform shader content; uniform shader bgA; uniform shader bgB; uniform float mixT;\n" +
         "uniform float2 ldir; uniform float lstr; uniform float3 lcol;\n" +
@@ -32,39 +34,39 @@ final class SceneLight {
         "uniform float4 box;\n" +
         "half4 main(float2 p) {\n" +
         "  half4 c = content.eval(p);\n" +
-        // soft shadow, cast away from the light
-        "  float2 sp = p + ldir * soff;\n" +
-        "  float sa = 2.0 * float(content.eval(sp).a);\n" +
-        "  for (int i = 0; i < 8; i++) { float a = float(i) * 0.785398;\n" +
-        "    sa += float(content.eval(sp + float2(cos(a), sin(a)) * soff * 0.7).a); }\n" +
-        "  half4 sh = half4(0.0, 0.0, 0.0, sa / 10.0 * shad);\n" +
+        "  half4 sh = half4(0.0);\n" +
+        "  if (shad > 0.001 && c.a < 0.996) {\n" +
+        "    float2 sp = p + ldir * soff; float o = soff * 0.7;\n" +
+        "    float sa = 2.0 * float(content.eval(sp).a) + float(content.eval(sp + float2(o, 0.0)).a)\n" +
+        "      + float(content.eval(sp - float2(o, 0.0)).a) + float(content.eval(sp + float2(0.0, o)).a)\n" +
+        "      + float(content.eval(sp - float2(0.0, o)).a);\n" +
+        "    sh = half4(0.0, 0.0, 0.0, sa / 6.0 * shad);\n" +
+        "  }\n" +
         "  if (c.a < 0.004) return sh;\n" +
         "  float3 col = float3(c.rgb) / float(c.a);\n" +
-        "  float3 bg = mix(float3(bgA.eval(p).rgb), float3(bgB.eval(p).rgb), mixT);\n" +
-        // colour match: luminance-keeping tint towards the hue behind (dark/grey backgrounds leave it neutral)
+        "  float3 bg = float3(bgB.eval(p).rgb);\n" +
+        "  if (mixT < 0.999) bg = mix(float3(bgA.eval(p).rgb), bg, mixT);\n" +
         "  float mx = max(max(bg.r, bg.g), bg.b);\n" +
         "  float3 hue = mix(float3(1.0), bg / max(mx, 0.001), smoothstep(0.03, 0.22, mx));\n" +
         "  float3 tc = col * hue;\n" +
         "  float L0 = dot(col, float3(0.2126, 0.7152, 0.0722)), L1 = dot(tc, float3(0.2126, 0.7152, 0.0722));\n" +
         "  tc *= min(L0 / max(L1, 0.001), 1.7);\n" +
         "  col = mix(col, clamp(tc, 0.0, 1.0), tint);\n" +
-        // edges and outward normal from a ring of coverage samples
-        "  float ring = 0.0; float2 g = float2(0.0);\n" +
-        "  for (int i = 0; i < 8; i++) { float a = float(i) * 0.785398; float2 d = float2(cos(a), sin(a));\n" +
-        "    float s = float(content.eval(p + d * rad).a); ring += s; g += d * s; }\n" +
-        "  float edge = clamp((1.0 - ring / 8.0) * 2.0, 0.0, 1.0);\n" +
-        "  float gl = length(g); float2 n = gl > 0.001 ? -g / gl : float2(0.0);\n" +
-        // light wrap
-        "  col = mix(col, bg, edge * wrap);\n" +
-        // light direction: brighter towards the light, lit rims, darker rims on the far side
         "  float2 ctr = (box.xy + box.zw) * 0.5; float hb = max(1.0, max(box.z - box.x, box.w - box.y) * 0.5);\n" +
         "  float lin = clamp(dot((p - ctr) / hb, ldir), -1.0, 1.0);\n" +
         "  col *= 1.0 + lstr * 0.24 * lin;\n" +
-        "  float nd = dot(n, ldir);\n" +
-        "  col += lcol * max(0.0, nd) * edge * lstr * 0.6;\n" +
-        "  col *= 1.0 - max(0.0, -nd) * edge * lstr * 0.28;\n" +
-        "  col = clamp(col, 0.0, 1.0);\n" +
-        "  float n2 = fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5;\n" +
+        "  if (wrap > 0.001 || lstr > 0.001) {\n" +
+        "    float aR = float(content.eval(p + float2(rad, 0.0)).a), aL = float(content.eval(p - float2(rad, 0.0)).a);\n" +
+        "    float aD = float(content.eval(p + float2(0.0, rad)).a), aU = float(content.eval(p - float2(0.0, rad)).a);\n" +
+        "    float edge = clamp((1.0 - (aR + aL + aD + aU) * 0.25) * 2.0, 0.0, 1.0);\n" +
+        "    float2 g = float2(aR - aL, aD - aU); float gl = length(g);\n" +
+        "    float2 n = gl > 0.001 ? -g / gl : float2(0.0);\n" +
+        "    col = mix(col, bg, edge * wrap);\n" +
+        "    float nd = dot(n, ldir);\n" +
+        "    col += lcol * max(0.0, nd) * edge * lstr * 0.6;\n" +
+        "    col *= 1.0 - max(0.0, -nd) * edge * lstr * 0.28;\n" +
+        "  }\n" +
+        "  float n2 = fract(dot(p, float2(0.06711056, 0.00583715)) * 52.9829189) - 0.5;\n" +
         "  col = clamp(col + n2 / 255.0, 0.0, 1.0);\n" +
         "  half4 o = half4(half3(col) * c.a, c.a);\n" +
         "  return o + sh * (1.0 - c.a);\n" +
@@ -76,7 +78,7 @@ final class SceneLight {
 
     /** One analysed capture (written by the worker, read on the draw thread). */
     static final class Snap {
-        Bitmap bmp; BitmapShader sh; float kx, ky;
+        Bitmap bmp; BitmapShader sh, shWp; float kx, ky;
         float lx, ly, lstr, lr, lg, lb;
         long at;
     }
@@ -85,6 +87,7 @@ final class SceneLight {
     static volatile long busyUntil;               // set by the clock while anything animates: no capture then
     static volatile long lastDraw;                // the worker sleeps when the clock has not drawn for a while
     static volatile RuntimeShader shaderRdy;      // compiled on the worker, used on the draw thread
+    static volatile RuntimeShader shaderWp;       // v82: own instance for the clock the wallpaper draws while locking
     static java.lang.ref.WeakReference<View> view;
     static Handler h;
     static volatile boolean running;
@@ -125,12 +128,13 @@ final class SceneLight {
             long now = SystemClock.uptimeMillis();
             if (v == null || !on() || !v.isAttachedToWindow() || now - lastDraw > IDLE_STOP_MS) { running = false; return; }
             if (shaderRdy == null) {
-                try { shaderRdy = new RuntimeShader(LIGHT); }
+                try { shaderRdy = new RuntimeShader(LIGHT); shaderWp = new RuntimeShader(LIGHT); }
                 catch (Throwable t) { dead = true; Hook.log("scene light shader: " + t); running = false; return; }
             }
             boolean awake = Clock.interactive(v);
-            delay = awake ? Math.max(1000, g("aodwp_clock_scene_ms", 1000)) : 4000;
-            if (busy(now)) delay = 300;
+            delay = awake ? Math.max(1000, g("aodwp_clock_scene_ms", 2000)) : 6000;
+            if (busy(now)) delay = 400;
+            else if (!awake && cur != null && wpId == -2) { /* AOD: keep the last snapshot, no screen capture */ }
             else if (v.isShown()) {
                 DisplayMetrics dm = v.getResources().getDisplayMetrics();
                 int k = Math.max(4, g("aodwp_clock_scene_scale", 16));
@@ -183,13 +187,14 @@ final class SceneLight {
                 src = android.graphics.BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, o);
             } finally { try { pfd.close(); } catch (Throwable ignored) {} }
             if (src == null) { wpId = -2; return null; }
-            // centre-crop to the screen aspect, like the lock screen shows it
-            float sc = Math.max(tw / (float) src.getWidth(), th / (float) src.getHeight());
+            // v83: the part the WM shows (its wallpaper crop, at the current offset), not a centre crop of the file
+            float[] vr = WpCrop.visible(v.getContext(), flag, src.getWidth(), src.getHeight(), dm.widthPixels, dm.heightPixels, WallDim.ENG != null ? WallDim.ENG.get() : null);
+            float sc = Math.max(tw / vr[2], th / vr[3]);
             Bitmap out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
             android.graphics.Canvas c = new android.graphics.Canvas(out);
             Matrix m = new Matrix();
             m.setScale(sc, sc);
-            m.postTranslate((tw - src.getWidth() * sc) / 2f, (th - src.getHeight() * sc) / 2f);
+            m.postTranslate(-vr[0] * sc, -vr[1] * sc);
             c.drawBitmap(src, m, new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
             src.recycle();
             wpId = id; lastSig = null;
@@ -310,6 +315,43 @@ final class SceneLight {
         r.setFloatUniform("soff", shadowOff(dp));
         r.setFloatUniform("box", box);
         if (mt < 1f || Math.abs(b.lx - sx) + Math.abs(b.ly - sy) + Math.abs(b.lstr - sl) > 0.01f) v.postInvalidateOnAnimation();
+        return r;
+    }
+
+    static final Matrix MWA = new Matrix(), MWB = new Matrix();
+    /**
+     * v82: the same lighting for the clock WallClock paints into the wallpaper between the power press and the AOD,
+     * so it matches the view clock it hands over to. Wallpaper thread: own shader + bitmap shaders, and it only reads
+     * the light the view last settled on (no smoothing state is touched here).
+     */
+    static RuntimeShader effectWp(float dp, float nl, float nt, float[] pos, float[] box) {
+        if (!on()) return null;
+        RuntimeShader r = shaderWp;
+        Snap a = prev, b = cur;
+        if (r == null || b == null) return null;
+        if (a == null) a = b;
+        if (a.shWp == null) { a.shWp = new BitmapShader(a.bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP); a.shWp.setFilterMode(BitmapShader.FILTER_MODE_LINEAR); }
+        if (b.shWp == null) { b.shWp = new BitmapShader(b.bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP); b.shWp.setFilterMode(BitmapShader.FILTER_MODE_LINEAR); }
+        float mt = Math.min(1f, (SystemClock.uptimeMillis() - b.at) / (float) FADE_MS);
+        float x = sInit ? sx : b.lx, y = sInit ? sy : b.ly, l = sInit ? sl : b.lstr;
+        float cr = sInit ? sr : b.lr, cg = sInit ? sg : b.lg, cb = sInit ? sb : b.lb;
+        float ll = (float) Math.hypot(x, y);
+        float lx = ll > 1e-3f ? x / ll : 0f, ly = ll > 1e-3f ? y / ll : -1f;
+        MWA.setScale(a.kx, a.ky); MWA.postTranslate(-(nl + pos[0]), -(nt + pos[1])); a.shWp.setLocalMatrix(MWA);
+        MWB.setScale(b.kx, b.ky); MWB.postTranslate(-(nl + pos[0]), -(nt + pos[1])); b.shWp.setLocalMatrix(MWB);
+        r.setInputShader("bgA", a.shWp);
+        r.setInputShader("bgB", b.shWp);
+        r.setFloatUniform("mixT", mt);
+        float dir = g("aodwp_clock_scene_dir", 60) / 100f;
+        r.setFloatUniform("ldir", lx, ly);
+        r.setFloatUniform("lstr", Math.min(1.5f, l * dir * 1.6f));
+        r.setFloatUniform("lcol", cr, cg, cb);
+        r.setFloatUniform("tint", g("aodwp_clock_scene_tint", 55) / 100f);
+        r.setFloatUniform("wrap", g("aodwp_clock_scene_wrap", 35) / 100f);
+        r.setFloatUniform("shad", dir * (0.35f + 0.65f * Math.min(1f, l * 1.6f)) * 0.55f);
+        r.setFloatUniform("rad", Math.max(1.5f, g("aodwp_clock_scene_rad", 25) / 10f * dp));
+        r.setFloatUniform("soff", shadowOff(dp));
+        r.setFloatUniform("box", box);
         return r;
     }
 

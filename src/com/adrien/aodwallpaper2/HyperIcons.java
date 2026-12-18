@@ -55,7 +55,7 @@ class HyperIcons {
     // ---- settings (Settings.Global), re-read at most once a second ----
     static volatile int sOn = 1, sMode = 1, sBlur = 1, sApps = 0, sSize = 92, sGlyph = 58, sRadius = 30,
             sBlurDp = 25, sPlateA = 0x33, sHiA = 0x59, sStrokeA = 0x99, sGlyphA = 242, sFg = 1, sShadow = 1,
-            sIcon0 = 74, sTint = -1, sCos = 1, sFill = 60;
+            sIcon0 = 74, sTint = -1, sCos = 1, sFill = 60, sTileCol = -1, sTileBlur = 0;
     static long sLast;
 
     static void refreshPrefs() {
@@ -78,8 +78,10 @@ class HyperIcons {
         sShadow = Lucent.g("aodwp_hicons_shadow", 1);      // faint glyph shadow
         sIcon0 = Lucent.g("aodwp_hicons_icon0", 74);       // mode 0: icon size inside plate, % of plate
         sCos = Lucent.g("aodwp_cos_icons", 1);           // 1 ColorOS 17 frosted light tile + dark glyph
-        sTint = Lucent.g("aodwp_hicons_tint", -1);         // -1 white, else ARGB glyph tint
+        sTint = Tone.icon(sCos == 1);                      // -1 stock, else ARGB glyph tint (picked or wallpaper tone)
         sFill = Lucent.g("aodwp_cos_icon_fill", 60);       // read here once a second, not on every icon draw
+        sTileCol = Tone.tile();                            // v82: -1 stock frosted white, else ARGB tile colour
+        sTileBlur = Math.max(0, Math.min(100, Lucent.g("aodwp_cos_tile_blur", 0)));   // v82: 0 opaque tile, up to 100 = see-through over a strong blur
     }
 
     /**
@@ -128,6 +130,8 @@ class HyperIcons {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         final RectF dst = new RectF();
         int alpha = 255;
+        final RectF CRF = new RectF();
+        final Paint FBF = new Paint(Paint.ANTI_ALIAS_FLAG);
         TileDrawable(Tile t, int bw, int bh) { this.t = t; this.bw = bw; this.bh = bh; }
         @Override public void draw(Canvas c) {
             try {
@@ -138,6 +142,13 @@ class HyperIcons {
                 if (Math.max(kx, ky) > 1.02f) { Bitmap hi = t.hi; if (hi != null) src = hi; }
                 float dw = t.lo.getWidth() * kx, dh = t.lo.getHeight() * ky, cx = b.exactCenterX(), cy = b.exactCenterY();
                 dst.set(cx - dw / 2f, cy - dh / 2f, cx + dw / 2f, cy + dh / 2f);
+                if (bodyA() < 255) {                          // v82: see-through tile while it flies: keep it solid
+                    float hs = t.s * kx / 2f, rr = t.s * kx * (sRadius / 100f);
+                    CRF.set(cx - hs, cy - hs, cx + hs, cy + hs);
+                    FBF.setColor(sTileCol == -1 ? 0xffe9eaee : (sTileCol | 0xff000000));
+                    FBF.setAlpha(((255 - bodyA()) * alpha) / 255);
+                    c.drawRoundRect(CRF, rr, rr, FBF);
+                }
                 p.setAlpha(alpha);
                 c.drawBitmap(src, null, dst, p);
             } catch (Throwable ignored) {}
@@ -154,7 +165,9 @@ class HyperIcons {
         }
     }
 
-    static int sig() { return (sRadius * 31 + sGlyph) * 31 + sTint; }
+    static int sig() { return (((sRadius * 31 + sGlyph) * 31 + sTint) * 31 + sTileCol) * 31 + bodyA(); }
+    /** v82: tile body opacity (255 = opaque, as before); lower once the frosted blur is on so the blur shows. */
+    static int bodyA() { return sTileBlur <= 0 ? 255 : 255 - Math.round(sTileBlur * 1.5f); }
     static int tileS(int minBound) { float half = minBound * (sSize / 100f) * 0.5f; return Math.max(8, Math.round(half * 2f)); }
 
     static final WeakHashMap<Bitmap, java.util.ArrayList<Tile>> TILES = new WeakHashMap<>();   // glyph -> its tiles (few sizes)
@@ -429,7 +442,7 @@ class HyperIcons {
         if (sCos == 1) {
             Bitmap cg = glyphFor(e, v);
             if (cg != null) {
-                if (drawCos(self, cv, e, cg, half, cx, cy, a)) {
+                if (drawCos(self, cv, v, e, cg, half, cx, cy, a)) {
                     drawBadge(self, cv);
                     cv.restoreToCount(sv);
                     p.setResult(null);
@@ -692,7 +705,7 @@ class HyperIcons {
     static android.content.res.AssetManager sAm;
     static HashMap<String, String> sAlias;
 
-    static boolean drawCos(Drawable self, Canvas cv, Entry e, Bitmap g, float half, float cx, float cy, int alpha) {
+    static boolean drawCos(Drawable self, Canvas cv, View v, Entry e, Bitmap g, float half, float cx, float cy, int alpha) {
         int s = Math.max(8, Math.round(half * 2f));
         int sg = sig();
         if (e.tile == null || e.cosS != s || e.cosFor != g || e.cosSig != sg) {
@@ -702,9 +715,64 @@ class HyperIcons {
         Tile t = e.tile;
         if (t == null) return false;
         Bitmap lo = t.lo;
+        if (sTileBlur > 0) frost(cv, v, e, cx, cy, s, alpha);
         CP.setAlpha(alpha);
         cv.drawBitmap(lo, cx - lo.getWidth() / 2f, cy - lo.getHeight() / 2f, CP);
         return true;
+    }
+
+    /**
+     * v82 frosted tile: a live blur of what is behind the launcher window (the wallpaper) under the see-through tile.
+     * Inside folders / where no window blur is possible, an opaque backing keeps the tile solid instead.
+     */
+    static final Paint FB = new Paint(Paint.ANTI_ALIAS_FLAG), FT = new Paint(Paint.FILTER_BITMAP_FLAG);
+    static final float[] FL = new float[9];
+    static final android.graphics.Path FP = new android.graphics.Path();
+    static final java.util.WeakHashMap<View, Boolean> FROSTED = new java.util.WeakHashMap<>();
+    /**
+     * v82 frosted tile: a pre-blurred copy of the wallpaper (WallFrost, the same as the glass folders) drawn under the
+     * see-through tile, inside the icon itself - no window blur region that could be left on screen when locking.
+     * Where the texture can't be mapped (open folder, folder previews) or isn't ready, a solid backing keeps the tile opaque.
+     */
+    static void frost(Canvas cv, View v, Entry e, float cx, float cy, int s, int alpha) {
+        float h = s / 2f, rad = s * (sRadius / 100f);
+        CR.set(cx - h, cy - h, cx + h, cy + h);
+        boolean ok = false;
+        int d = -1;
+        try { d = fDisplay.getInt(v); } catch (Throwable ignored) {}
+        if ((d == 0 || d == 5) && v != null) {
+            try {
+                if (!WallFrost.inited) WallFrost.init(v.getContext());
+                else if (WallFrost.state == WallFrost.READY && WallFrost.builtIco != sTileBlur) { WallFrost.builtIco = sTileBlur; WallFrost.rebuild("tile blur"); }
+                Bitmap tex = WallFrost.bmIco;
+                synchronized (FROSTED) { FROSTED.put(v, Boolean.TRUE); }
+                if (tex != null && WallFrost.state == WallFrost.READY) {
+                    int sv = cv.save();
+                    FP.rewind(); FP.addRoundRect(CR, rad, rad, android.graphics.Path.Direction.CW);
+                    cv.clipPath(FP);
+                    FT.setAlpha(alpha);
+                    ok = WallFrost.drawTex(cv, v, FL, FT, tex);
+                    cv.restoreToCount(sv);
+                }
+            } catch (Throwable t) { err("frost", t); }
+        }
+        if (!ok) {
+            FB.setColor(sTileCol == -1 ? 0xffe9eaee : (sTileCol | 0xff000000));
+            FB.setAlpha(((255 - bodyA()) * alpha) / 255);
+            cv.drawRoundRect(CR, rad, rad, FB);
+        }
+    }
+    /** WallFrost (re)built: redraw the frosted icons. */
+    static void invalidateFrost() {
+        WallFrost.MAIN.post(new Runnable() { public void run() {
+            synchronized (FROSTED) { for (View v : FROSTED.keySet()) if (v != null) v.invalidate(); }
+        }});
+    }
+    static int light(int c, float f) {
+        int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+        if (f >= 1f) { r += (int) ((255 - r) * (f - 1f)); g += (int) ((255 - g) * (f - 1f)); b += (int) ((255 - b) * (f - 1f)); }
+        else { r = (int) (r * f); g = (int) (g * f); b = (int) (b * f); }
+        return 0xff000000 | (Math.min(255, r) << 16) | (Math.min(255, g) << 8) | Math.min(255, b);
     }
 
     /** Tile of size s (+pad each side for shadow). Glyph g is a white alpha mask. */
@@ -721,10 +789,20 @@ class HyperIcons {
             p.setShadowLayer(s * 0.05f, 0, s * 0.025f, 0x38000000);
             c.drawRoundRect(r, rad, rad, p);
             p.clearShadowLayer();
-            // body: frosted white, lighter top-left -> darker bottom-right
-            p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
-                new int[]{0xfff9f9fb, 0xffe9eaee, 0xffd3d5db}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            int ba = bodyA();
+            if (ba < 255) {                                // v82: see-through body: keep only the shadow outside the tile
+                p.setXfermode(new android.graphics.PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+                c.drawRoundRect(r, rad, rad, p);
+                p.setXfermode(null);
+            }
+            // body: frosted white (or the picked colour), lighter top-left -> darker bottom-right
+            int tc = sTileCol;
+            int[] body = tc == -1 ? new int[]{0xfff9f9fb, 0xffe9eaee, 0xffd3d5db}
+                                  : new int[]{light(tc, 1.07f), tc | 0xff000000, light(tc, 0.9f)};
+            p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom, body, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            p.setAlpha(ba);
             c.drawRoundRect(r, rad, rad, p);
+            p.setAlpha(255);
             // soft top-left glow
             p.setShader(new android.graphics.RadialGradient(r.left + s * 0.28f, r.top + s * 0.22f, s * 0.75f,
                 new int[]{0x66ffffff, 0x00ffffff}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));

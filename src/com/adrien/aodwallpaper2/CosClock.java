@@ -39,12 +39,15 @@ final class CosClock {
     private static Typeface face;
     private static boolean tried, fallback;
 
+    /** v84: the module app (editor) uses this class too, where the Xposed API (and so class Hook) doesn't exist. */
+    static void clog(String m) { try { Hook.log(m); } catch (Throwable ignored) {} }
+
     static synchronized Typeface face(Context c) {
         if (tried) return face;
         tried = true;
         try {
             face = new Typeface.Builder(c.createPackageContext(MOD, 0).getAssets(), FONT).build();
-        } catch (Throwable t) { Hook.log("cos font (assets): " + t); }
+        } catch (Throwable t) { clog("cos font (assets): " + t); }
         if (face == null) try {          // package visibility fallback: read the asset straight from the module APK
             java.io.InputStream in = CosClock.class.getClassLoader().getResourceAsStream("assets/" + FONT);
             if (in != null) {
@@ -57,11 +60,11 @@ final class CosClock {
                 android.graphics.fonts.Font f = new android.graphics.fonts.Font.Builder(bb).build();
                 face = new Typeface.CustomFallbackBuilder(new android.graphics.fonts.FontFamily.Builder(f).build()).build();
             }
-        } catch (Throwable t) { Hook.log("cos font (classloader): " + t); }
-        if (face == null) { fallback = true; Hook.log("cos font missing: fallback to stretched sans-serif"); }
+        } catch (Throwable t) { clog("cos font (classloader): " + t); }
+        if (face == null) { fallback = true; clog("cos font missing: fallback to stretched sans-serif"); }
         else {
             Paint p = new Paint(); p.setTypeface(face); p.setTextSize(1000f);
-            Hook.log("cos font ok adv0=" + Math.round(p.measureText("0")) + " (expect 767)");
+            clog("cos font ok adv0=" + Math.round(p.measureText("0")) + " (expect 767)");
         }
         return face;
     }
@@ -101,6 +104,7 @@ final class CosClock {
     final Path[] glyph = {new Path(), new Path(), new Path(), new Path()};
     final RectF dot = new RectF();
     final RectF bounds = new RectF();
+    boolean aodPose;                                   // v81: WallClock's copy: always the AOD pose
     float dotA;
     private final Path colon = new Path();
     private final RectF tmp = new RectF();
@@ -110,7 +114,9 @@ final class CosClock {
     private float gt, gb; private boolean built;
     // last inputs
     private int kD = -1, kW, kH, kTop, kBot, kRed;
-    private float kSize, kDot, kAnchor, kAlign, kY, kTrack;
+    private float kSize, kDot, kAnchor, kAlign, kY, kTrack, kXs = 1f;
+    /** v84: horizontal stretch of the digits (1 = font width), set by pose() before build(). */
+    float xs = 1f;
 
     /**
      * @param dg      four digits
@@ -129,8 +135,8 @@ final class CosClock {
                   float track, int colTop, int colBot, int colRed) {
         int d = dg[0] * 1000 + dg[1] * 100 + dg[2] * 10 + dg[3];
         if (d == kD && w == kW && h == kH && size == kSize && dotT == kDot && anchorX == kAnchor && align == kAlign
-            && top == kY && track == kTrack && colTop == kTop && colBot == kBot && colRed == kRed) return false;
-        kD = d; kW = w; kH = h; kSize = size; kDot = dotT; kAnchor = anchorX; kAlign = align; kY = top; kTrack = track;
+            && top == kY && track == kTrack && xs == kXs && colTop == kTop && colBot == kBot && colRed == kRed) return false;
+        kD = d; kW = w; kH = h; kSize = size; kDot = dotT; kAnchor = anchorX; kAlign = align; kY = top; kTrack = track; kXs = xs;
         kTop = colTop; kBot = colBot; kRed = colRed;
         Typeface tf = face(c);
         Paint p = varPaint(tf, w, h);
@@ -144,14 +150,15 @@ final class CosClock {
         float gap = dotT * dotS * 1.7f;
         float total = 4 * adv - track * size + gap;
         float maxW = fitW > 0 ? fitW : Float.MAX_VALUE;  // v42: never wider than the clock view (it clipped the last digit)
-        if (total > maxW && total > 0) {
-            float k = maxW / total;
+        if (total * xs > maxW && total > 0) {
+            float k = maxW / (total * xs);
             size *= k; p.setTextSize(size);
             adv = p.measureText("0") + track * size; dotS *= k; gap *= k;
             total = 4 * adv - track * size + gap;
         }
-        float x0 = anchorX - total * align;
-        if (fitW > 0) x0 = Math.max(fitL, Math.min(x0, fitL + fitW - total));
+        float totS = total * xs;                         // v84: width after the horizontal stretch
+        float x0 = anchorX - totS * align;
+        if (fitW > 0) x0 = Math.max(fitL, Math.min(x0, fitL + fitW - totS));
         float base = top + ASC * size;
         // fallback font: stretch the light sans digits (~0.71 em) downwards to the height OPPOBigClock06 has at this
         // HGHT (measured: 0.915 em at HGHT 50, 2.54 em at 550, ~linear)
@@ -162,13 +169,14 @@ final class CosClock {
             float x = x0 + i * adv + (i >= 2 ? gap : 0f);
             p.getTextPath(DIG[dg[i] % 10], 0, 1, x, base, glyph[i]);
             if (stretch != 1f) { mx.setScale(1f, stretch, 0, base - 0.71f * size); glyph[i].transform(mx); }
+            if (xs != 1f) { mx.setScale(xs, 1f, x0, 0f); glyph[i].transform(mx); }
             glyph[i].computeBounds(tmp, true);
             minBottom = Math.min(minBottom, tmp.bottom);
             bounds.union(tmp);
         }
         dotA = Math.max(0f, Math.min(1f, dotT * 1.4f - 0.2f));
         if (dotA > 0f) {
-            float cx = x0 + 2 * adv + gap / 2f - track * size / 2f;
+            float cx = x0 + (2 * adv + gap / 2f - track * size / 2f) * xs;
             dot.set(cx - dotS / 2f, minBottom - dotS, cx + dotS / 2f, minBottom);
             bounds.union(dot);
         }
@@ -265,8 +273,9 @@ final class CosClock {
         float ySc = 1f, yTop, pxRange;
         Object fx; boolean fxActive;
         // v48: clean AOD pop-in after locking from home
-        boolean hasFollow, appear, slept; long goneSeen, fadeAt, sceneSeen;
+        boolean hasFollow, appear, slept; long goneSeen, fadeAt, sceneSeen, lastDrawAt;
         final float[] pos = new float[2];
+        final float[] restPos = new float[2]; float restW; boolean hasRest;   // v81: lock-screen geometry, reused on the AOD
         float hlEff = -1f; long hlT; boolean hlMov;             // v57 depth readability height
         int published = Integer.MIN_VALUE;
     }
@@ -278,7 +287,8 @@ final class CosClock {
     /** OPPOBigClock06 digit height in em for a HGHT value (measured: 0.915 em at 50, 2.535 at 550, ~linear). */
     static float em(float hght) { return Math.max(0.3f, 0.915f + (hght - 50f) * 0.00325f); }
 
-    static final Matrix MM = new Matrix(), MD = new Matrix(), MI = new Matrix();
+    static final Matrix MM = new Matrix(), MD = new Matrix(), MI = new Matrix(), MT = new Matrix();
+    static final float[] VA = new float[9], VB = new float[9];
     /** local -> screen matrix of v including every translation/scale of v and its ancestors. */
     static void screenMatrix(View v, Matrix out) {
         out.reset();
@@ -307,7 +317,8 @@ final class CosClock {
         screenMatrix(v, MM);
         if (d <= 0f) {
             // v48: learn the position only at rest on the lock screen (not mid swipe / unlock / fade-in animations)
-            if (goneAt <= s.goneSeen && alphaChain(v) > 0.99f) { s.follow.set(MM); s.follow.preTranslate(-s.pos[0], -s.pos[1]); s.hasFollow = true; }
+            if (goneAt <= s.goneSeen && alphaChain(v) > 0.99f) { s.follow.set(MM); s.follow.preTranslate(-s.pos[0], -s.pos[1]); s.hasFollow = true;
+                s.restPos[0] = s.pos[0]; s.restPos[1] = s.pos[1]; s.restW = v.getWidth(); s.hasRest = true; }
             return;
         }
         if (!s.hasFollow) return;
@@ -315,6 +326,14 @@ final class CosClock {
         int mod = minuteOfDay();
         float dp = v.getResources().getDisplayMetrics().density;
         MD.postTranslate(((mod * 7) % 9 - 4) * Lucent.g("aodwp_cos_clock_burn", 10) / 10f * dp * d, 0f);
+        try {   // v81: after a wallpaper-drawn lock the view stays exactly where the wallpaper drew the clock
+            float w = WallClock.pinWeight(pinAwake, pinRaw);
+            if (w > 0f && WallClock.target(v, s, pinRaw, MT)) {
+                MD.getValues(VA); MT.getValues(VB);
+                for (int i = 0; i < 9; i++) VA[i] += (VB[i] - VA[i]) * w;
+                MD.setValues(VA);
+            }
+        } catch (Throwable ignored) {}
         if (!MM.invert(MI)) return;
         MI.preConcat(MD);
         if (!MI.isIdentity()) cv.concat(MI);
@@ -399,8 +418,14 @@ final class CosClock {
         float dp = dm.density;
         int sw = Math.min(dm.widthPixels, dm.heightPixels);
         basePos(v, s.pos);
+        float vw = v.getWidth();
+        // v81: Nothing's AOD burn-in (AodBurnInViewModel -> KeyguardClockViewBinder: applyAodBurnIn + burn-in Layer)
+        // shrinks and shifts the clock's layout over time while dozing. Ignore it: on the AOD the clock keeps the
+        // lock-screen geometry (exactly what the wallpaper draws while locking); our own x drift handles burn-in.
+        if (cc.aodPose && aodKnown && Lucent.g("aodwp_cos_clock_noburn", 1) != 1) { s.pos[0] = aodPos[0]; s.pos[1] = aodPos[1]; }
+        else if (d > 0.001f && s.hasRest && Lucent.g("aodwp_cos_clock_noburn", 1) == 1) { s.pos[0] = s.restPos[0]; s.pos[1] = s.restPos[1]; vw = s.restW; }
         {   // visible part of the view on screen, minus a small margin
-            float l = Math.max(0f, -s.pos[0]) , r = Math.min(v.getWidth(), dm.widthPixels - s.pos[0]);
+            float l = Math.max(0f, -s.pos[0]) , r = Math.min(vw, dm.widthPixels - s.pos[0]);
             float m = 14 * dp;
             fitL = l + m; fitW = Math.max(0f, r - l - 2 * m);
         }
@@ -415,6 +440,7 @@ final class CosClock {
         float u = unlockT();
         float ew, eh;
         if (cc == s.meas) { ew = eh = 1f; }                       // v47: layout always reserves the lock pose (nothing jumps or clips)
+        else if (cc.aodPose) { ew = eh = 0f; }
         else { wakeT(s, d, WK); ew = WK[0]; eh = WK[1]; }
         float wf = lerp(lerp(wA, wL, ew), Lucent.g("aodwp_cos_hclock_wght", 700), u);
         float hLd = hL;                                            // v57: depth mode stretches less when the subject would hide it
@@ -438,10 +464,11 @@ final class CosClock {
         float topSmall = Lucent.g("aodwp_cos_clock_small_top", 4) * dp;
         float anchorBig = dm.widthPixels / 2f + Lucent.g("aodwp_cos_clock_dx", 0) * dp - s.pos[0];
         float anchorSmall = Lucent.g("aodwp_cos_clock_small_x", 0) * dp;
+        cc.xs = lerp(Math.max(0.3f, Math.min(3f, Lucent.g("aodwp_cos_clock_xs", 1000) / 1000f)), 1f, Math.max(sm, u));
         cc.build(v.getContext(), dg, w, h, lerp(size, sizeS, sm), Math.max(Lucent.g("aodwp_cos_clock_dot", 1) == 1 ? 1f : 0f, Math.max(sm, u)), lerp(anchorBig, anchorSmall, sm), lerp(0.5f, 0f, sm),
             lerp(topBig, topSmall, sm), Lucent.g("aodwp_cos_clock_track", 0) / 1000f,
             Lucent.g("aodwp_cos_clock_color", 0xFFF4F4F6), Lucent.g("aodwp_cos_clock_color2", 0xFFB4B8C1),
-            Lucent.g("aodwp_cos_clock_accent", RED));
+            Tone.accent(null));
         if (cc == s.draw) {
             s.yTop = lerp(topBig, topSmall, sm);
             s.pxRange = Math.max(0f, em(hLd) - em(hA)) * lerp(size, sizeS, sm);
@@ -453,10 +480,13 @@ final class CosClock {
 
     // ---- v42 unlock stretch (driven from Hook.sendGoingAway) ----
     static volatile long unlockAt, goneAt;
+    static boolean cutErr;
     /** v77: start (power press) of SystemUI's screen-off scene (Scene.java): the AOD clock plays its appear animation from here, while the display is still on. */
     static volatile long sceneAt;
 
     /** Product of the view's and all its parents' alpha (0 if any is not VISIBLE or the window is not visible). */
+    static final float[] aodPos = new float[2]; static volatile boolean aodKnown; private static String dbgSig = "";
+    private static OSpring bounce; private static int bounceK, bounceZ;
     static float effAlpha(android.view.View v) {
         try {
             if (v.getWindowVisibility() != android.view.View.VISIBLE) return 0f;
@@ -481,7 +511,7 @@ final class CosClock {
         if (Lucent.g("aodwp_cos_hclock", 0) != 1) return;       // v46: no squash/thicken on unlock unless the home clock is on
         unlockAt = SystemClock.uptimeMillis();
         final View v = lockView == null ? null : lockView.get();
-        if (v != null) try { v.post(new Runnable() { public void run() { v.postInvalidateOnAnimation(); } }); } catch (Throwable t) { Hook.log("cos unlock post: " + t); }
+        if (v != null) try { v.post(new Runnable() { public void run() { v.postInvalidateOnAnimation(); } }); } catch (Throwable t) { clog("cos unlock post: " + t); }
     }
     /** 0 = lock pose, 1 = home pose. Resets itself once the keyguard is long gone. */
     static float unlockT() {
@@ -500,7 +530,7 @@ final class CosClock {
         final android.content.Context c = v.getContext().getApplicationContext();
         Runnable r = new Runnable() { public void run() {
             try { android.provider.Settings.Global.putInt(c.getContentResolver(), "aodwp_cos_clock_eff", y); }
-            catch (Throwable t) { Hook.log("cos publish: " + t); }
+            catch (Throwable t) { clog("cos publish: " + t); }
         }};
         if (Clock.bg != null) Clock.bg.post(r); else new Thread(r).start();
     }
@@ -518,8 +548,10 @@ final class CosClock {
     }
 
     /** NTClockView.onDraw replacement body (inside the depth-mask layer when that is on). */
+    static volatile float pinRaw; static boolean pinAwake;
     static void drawLock(View v, Canvas cv, int[] dg, float d) {
         St s = st(v);
+        pinRaw = d;
         if (lockView == null || lockView.get() != v) lockView = new java.lang.ref.WeakReference<>(v);
         // v48: first draw after the keyguard was dismissed (e.g. locking from home): show the AOD clock directly in its
         // final pose/place - no lock->AOD shrink, no glow, no keyguard slide - until the screen is woken.
@@ -552,22 +584,34 @@ final class CosClock {
         float u = unlockT();
         float aMain = lerp(alpha, Lucent.g("aodwp_cos_hclock_alpha", 150) / 255f, u);
         float aRed = lerp(alpha, Lucent.g("aodwp_cos_hclock_red_alpha", 215) / 255f, u);
-        float grow = 1f;                                           // v71: AOD clock grows in from slightly larger (lock implode)
+        float grow = 1f, growY = 1f;                               // v71: AOD clock grows in from slightly larger (lock implode)
+        final float wv = WallClock.viewMul();                 // v81: the wallpaper draws the clock until the AOD is up
+        if (WallClock.busy()) s.fadeAt = 0;
+        {   // v80: the view is not drawn while the lock screen is still hidden - a stale fade timer popped the clock in
+            long nw = SystemClock.uptimeMillis();
+            if (s.fadeAt != 0 && s.lastDrawAt != 0 && nw - s.lastDrawAt > 90) { s.fadeAt = nw; }
+            s.lastDrawAt = nw;
+        }
         if (s.fadeAt != 0) {                                       // v49: soft fade-in when the AOD clock appears after home
             // v76: OxygenOS 16 PanoramicScreenOffAnimFromUnlock: 60 ms delay, then alpha 0->1 on the 320 spring and scale
             // 1.10 -> 0.95 on the soft 110 spring, 700 ms (we end at our own size: start 1.10/0.95 = 116 %).
             boolean oos = Lucent.g("aodwp_lockfx", 1) == 1 && Lucent.g("aodwp_lockfx_style", 1) == 1;
             // v77j: the lock screen draws the clock while a parent is still at alpha 0 / not shown (~0.5 s): hold the
             // fade's start until the clock is really visible, so it fades in instead of popping in fully faded-in
-            if (oos && sceneAt != 0 && effAlpha(v) < 0.5f) s.fadeAt = Math.max(s.fadeAt, SystemClock.uptimeMillis());
+            if (oos && sceneAt != 0 && !Curtain.active() && effAlpha(v) < 0.5f) s.fadeAt = Math.max(s.fadeAt, SystemClock.uptimeMillis());
             float t = (SystemClock.uptimeMillis() - s.fadeAt - Lucent.g("aodwp_cos_clock_fadein_delay", oos ? 60 : 0))
                     / (float) Math.max(1, Lucent.g("aodwp_cos_clock_fadein_ms", oos ? 700 : 550));
             if (t >= 1f) s.fadeAt = 0;
             else if (oos) {
+                // v80: faster, cleaner fade (own length) + a springy, tall-and-narrow stretch with a slight overshoot
                 float tc = Math.max(0f, t);
-                float f = OSpring.ALPHA.getInterpolation(tc); aMain *= f; aRed *= f;
-                float g0 = Lucent.g("aodwp_lockfx_clock_scale", 116) / 100f;
-                grow = g0 + (1f - g0) * OSpring.SCALE.getInterpolation(tc);
+                float ta = tc * Math.max(1, Lucent.g("aodwp_cos_clock_fadein_ms", 700)) / (float) Math.max(60, Lucent.g("aodwp_clock_fade_ms", 280));
+                float ea = 1f - Math.min(1f, ta); float f = 1f - ea * ea * ea; aMain *= f; aRed *= f;
+                int bk = Lucent.g("aodwp_clock_bounce_k", 150), bz = Lucent.g("aodwp_clock_bounce_z", 40);
+                if (bounce == null || bk != bounceK || bz != bounceZ) { bounce = new OSpring(bk, bz / 100.0); bounceK = bk; bounceZ = bz; }
+                float b = bounce.getInterpolation(tc);
+                float sx = Lucent.g("aodwp_clock_sx", 80) / 100f, sy = Lucent.g("aodwp_clock_sy", 126) / 100f;
+                grow = sx + (1f - sx) * b; growY = sy + (1f - sy) * b;
             } else {
                 float f = sstep(t); aMain *= f; aRed *= f;
                 if (Lucent.g("aodwp_lockfx", 1) == 1) {
@@ -576,24 +620,36 @@ final class CosClock {
                 }
             }
         }
+        if (wv < 1f) { aMain *= wv; aRed *= wv; grow = 1f; growY = 1f; }
         // v52: depth mode - the clock goes behind the wallpaper subject as it stretches from AOD to lock
         float dep = 0f;
         try { dep = DepthClock.amount(v, s.wake, u, awake); } catch (Throwable t) { dep = 0f; }
         int layer = dep > 0.002f ? cv.saveLayer(null, null) : -1;
         int save = cv.save();
         try {                                                      // never leave the canvas stack unbalanced
+            pinAwake = awake;
+            WallClock.track(awake, pinRaw);
             pin(v, cv, s, d);
-            if (grow != 1f) cv.scale(grow, grow, s.draw.bounds.centerX(), s.draw.bounds.centerY());
+            try {   // v81: learn where the view really sits on the AOD (Nothing lays the clock out lower there)
+                if (d >= 0.999f && !awake && wv >= 1f && !WallClock.busy()) {
+                    if (Math.abs(s.pos[0] - aodPos[0]) > 24f || Math.abs(s.pos[1] - aodPos[1]) > 24f || !aodKnown)
+                        clog("wclock: learned AOD pos " + s.pos[0] + "," + s.pos[1] + " follow=" + s.hasFollow);
+                    aodPos[0] = s.pos[0]; aodPos[1] = s.pos[1]; aodKnown = true;
+                }
+                String sig = (WallClock.session ? "X" : "x") + (awake ? "A" : "a") + (s.appear ? "P" : "p") + (wv < 1f ? "W" : "w") + (d >= 0.999f ? "1" : d <= 0.001f ? "0" : "m") + (s.wAnim ? "S" : "s");
+                if (!sig.equals(dbgSig)) { dbgSig = sig; clog("clockstate " + sig + " d=" + d + " pos=" + (int) s.pos[0] + "," + (int) s.pos[1] + " wake=" + s.wake + " raw=" + pinRaw + " t=" + SystemClock.uptimeMillis()); }
+            } catch (Throwable ignored) {}
+            if (grow != 1f || growY != 1f) cv.scale(grow, growY == 1f ? grow : growY, s.draw.bounds.centerX(), s.draw.bounds.centerY());
             if (Math.abs(s.ySc - 1f) > 0.0005f) cv.scale(1f, s.ySc, 0f, s.yTop);
             if (!ClockFx.draw(v, cv, s, aMain, aRed, d, s.pxRange)) s.draw.draw(cv, aMain, aRed);
         } finally { cv.restoreToCount(save); }
-        if (layer >= 0) { try { DepthClock.cut(v, cv, dep); } catch (Throwable ignored) {} cv.restoreToCount(layer); }
-        if (s.animating || s.wAnim || s.fxActive || s.fadeAt != 0 || s.hlMov || (unlockAt != 0 && u < 1f)) {
+        if (layer >= 0) { try { DepthClock.cut(v, cv, dep); } catch (Throwable t) { if (!cutErr) { cutErr = true; clog("depth cut: " + t); } } cv.restoreToCount(layer); }
+        if (s.animating || s.wAnim || s.fxActive || s.fadeAt != 0 || s.hlMov || WallClock.busy() || (unlockAt != 0 && u < 1f)) {
             SceneLight.busyUntil = SystemClock.uptimeMillis() + 500;
             v.postInvalidateOnAnimation();
         }
         if (!loggedLock) { loggedLock = true;
-            Hook.log("cos clock: view base " + (int) s.pos[0] + "," + (int) s.pos[1] + " w=" + v.getWidth()
+            clog("cos clock: view base " + (int) s.pos[0] + "," + (int) s.pos[1] + " w=" + v.getWidth()
                 + " clock " + s.draw.bounds.toShortString() + " doze=" + d + " small=" + sm); }
     }
 

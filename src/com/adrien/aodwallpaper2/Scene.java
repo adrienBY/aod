@@ -74,6 +74,7 @@ final class Scene {
                 }
             }, new IntentFilter(ACTION), Context.RECEIVER_EXPORTED);
             Hook.log("scene receiver ok");
+            try { Curtain.init(app); } catch (Throwable t) { Hook.log("curtain init: " + t); }
         } catch (Throwable t) { Hook.log("scene receiver: " + t); }
     }
 
@@ -82,6 +83,9 @@ final class Scene {
         long n = now();
         if (at <= 0 || n - at > 1500 || at > n) at = n;
         stampAt = at;
+        try { WallDim.lock(n); } catch (Throwable t) { Hook.log("walldim lock: " + t); }
+        try { c.sendBroadcast(new Intent("fr.adrien.aodwp.WP_LOCK").setPackage("com.adrien.aodwallpaper2").addFlags(Intent.FLAG_RECEIVER_FOREGROUND)); } catch (Throwable t) { }   // v87g: LiveWall starts its AOD move with the scene
+        try { Curtain.begin(); } catch (Throwable t) { Hook.log("curtain begin: " + t); }
         startedAt = 0;
         // v77c: the AOD clock timeline starts with the scene (Run.begin), or at the press if SystemUI cannot run it
         Hook.log("scene: power press stamp, broadcast lag " + (n - at) + " ms (t=" + n + ")");
@@ -111,6 +115,33 @@ final class Scene {
                     try { start2(p); } catch (Throwable t) { Hook.log("scene start2: " + t); Run r = cur; if (r != null) r.endNow("exception"); }
                 }
             });
+            // v77m: Nothing's A16 lock screen is a compose "scene": Gone -> Lockscreen runs a ~600 ms built-in transition and
+            // the lock-screen content only shows at its end (the clock appearing late). For our power-press lock, snap the
+            // scene instead; ShadeDim.kgStart then fades the content in on the OxygenOS alpha spring from +60 ms.
+            try {
+                Class<?> si = XposedHelpers.findClassIfExists("com.android.systemui.scene.domain.interactor.SceneInteractor", cl);
+                if (si != null) {
+                    for (final java.lang.reflect.Method m : si.getDeclaredMethods()) {
+                        if (!m.getName().equals("changeScene") || m.getParameterTypes().length != 6) continue;
+                        final Class<?>[] pt = m.getParameterTypes();
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                                try {
+                                    if (g("aodwp_scene_snap", 0) != 1 || p.args[0] == null) return;
+                                    long age = now() - stampAt;
+                                    if (stampAt == 0 || age > g("aodwp_scene_snap_window", 1200)) return;
+                                    if (!String.valueOf(p.args[0]).contains("Lockscreen")) return;
+                                    java.lang.reflect.Method snap = p.thisObject.getClass().getMethod("snapToScene", pt[0], pt[1], pt[5], pt[3]);
+                                    snap.invoke(p.thisObject, p.args[0], p.args[1] + " (aodwp snap)", p.args[5], p.args[3]);
+                                    p.setResult(null);
+                                    Hook.log("scene: Lockscreen scene SNAPPED (no 600 ms transition), " + age + " ms after the press");
+                                } catch (Throwable t) { Hook.log("scene snap: " + t); }
+                            }
+                        });
+                        Hook.log("scene snap hook ok");
+                    }
+                }
+            } catch (Throwable t) { Hook.log("scene snap hook: " + t); }
             XposedBridge.hookAllMethods(kth, "mergeAnimation", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     try {
@@ -269,14 +300,15 @@ final class Scene {
         void begin() {
             long n = now();
             startedAt = n; endedAt = 0;
-            t0 = n; try { CosClock.sceneAt = n; } catch (Throwable ignored) {}   // AOD clock: 60 ms after the scene's own start
+            t0 = n; try { if (!Curtain.active()) CosClock.sceneAt = n; } catch (Throwable ignored) {}   // AOD clock: 60 ms after the scene's own start
             dur = Math.max(200, g("aodwp_scene_ms", 700));
             int d = g("aodwp_scene_dim", 43);
             dim = (d >= 0 && d < 100) ? d / 100f : 0f;
             int mm = g("aodwp_scene_mask", 1);
-            boolean dimOn = dim > 0f && mm != 0 && (mm == 2 || !AodDim.superWallpaper());
+            boolean dimOn = dim > 0f && mm != 0 && (mm == 2 || !AodDim.superWallpaper()) && !WallDim.handles();   // v79: the wallpaper dims itself
             boolean shade = dimOn && ShadeDim.on() && walls.isEmpty();   // v77h: a wallpaper-borne mask carries the dim by itself
             if (shade) ShadeDim.start(n, dur, dim);
+            try { ShadeDim.kgStart(n); } catch (Throwable t) { Hook.log("kgfade: " + t); }
             maskDim = dim; maskOnWall = !walls.isEmpty();
             boolean useMask = dimOn && (!walls.isEmpty() || rootLeash != null);   // v77g: always: it carries the dim until the shade shows
             Looper lp = Looper.myLooper();
@@ -337,7 +369,7 @@ final class Scene {
             float f = (frameMs - t0) / dur;
             if (f >= 1f) { sceneDone = true; applyEnd(); Hook.log("scene: animation end t=" + now() + " frames=" + frames); maybeFinish(); return; }
             float a = OSpring.ALPHA.getInterpolation(f < 0f ? 0f : f);
-            setAt(1f - a, dim * a);
+            setAt(Lucent.g("aodwp_lock_reverse", 1) == 1 ? 1f : 1f - a, dim * a);
             frames++;
             if (frames == 1) Hook.log("scene: first frame f=" + f + " t=" + now());
         }
@@ -637,6 +669,9 @@ final class Scene {
 
     /** Keyguard going away / wake: drop everything that is still around. */
     static void abortAll(String why) {
+        try { WallDim.wake(why); } catch (Throwable ignored) {}
+        try { Curtain.abort(why); } catch (Throwable ignored) {}
+        try { ShadeDim.kgRestore(why); } catch (Throwable ignored) {}
         try { ShadeDim.release(Math.max(0, g("aodwp_scene_dim_out_ms", 260))); } catch (Throwable ignored) {}
         try { CosClock.sceneAt = 0; } catch (Throwable ignored) {}
         stampAt = 0; aodPending = false;

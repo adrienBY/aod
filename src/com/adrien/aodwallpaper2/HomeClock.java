@@ -151,7 +151,7 @@ final class HomeClock {
             sTrack = g(c, "aodwp_cos_clock_track", 0);
             sTop = g(c, "aodwp_cos_clock_color", 0xFFF4F4F6);
             sBot = g(c, "aodwp_cos_clock_color2", 0xFFB4B8C1);
-            sRed = g(c, "aodwp_cos_clock_accent", CosClock.RED);
+            sRed = Tone.accent(c);
             sAlphaLock = g(c, "aodwp_cos_clock_alpha", 255) / 255f;
             sAlphaHome = g(c, "aodwp_cos_hclock_alpha", 150) / 255f;
             sAlphaRedHome = g(c, "aodwp_cos_hclock_red_alpha", 215) / 255f;

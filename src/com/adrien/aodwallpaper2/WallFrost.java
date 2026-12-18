@@ -31,6 +31,8 @@ final class WallFrost {
     static final int NONE = 0, BUILDING = 1, READY = 2, FAILED = 3, LIVE = 4;
     static volatile int state = NONE;
     static volatile Bitmap bm;
+    static volatile Bitmap bmIco;                     // v82: same texture, blurred at the icon tiles' strength (aodwp_cos_tile_blur)
+    static volatile int builtIco = -1;
     static volatile float zoom;                       // last WallpaperManager.setWallpaperZoomOut value seen in this process
     static int texW, texH, scrW, scrH, builtBlur = -1, builtDen;
     static volatile int gen;
@@ -120,11 +122,11 @@ final class WallFrost {
         Bitmap src = fetch(wm);
         if (src == null) { state = FAILED; Hook.log("wallfrost: no wallpaper bitmap"); BigGlass.invalidateAll(); return; }
         int tw = Math.max(8, sw / 8), th = Math.max(8, sh / 8);
-        // centre-crop to the screen aspect
+        // v83: the part the WM shows: its wallpaper crop (not the whole file) at the launcher's offset
         int iw = src.getWidth(), ih = src.getHeight();
-        float sa = sw / (float) sh, ia = iw / (float) ih;
-        int cw = iw, ch = ih, cx = 0, cy = 0;
-        if (ia > sa) { cw = Math.round(ih * sa); cx = (iw - cw) / 2; } else { ch = Math.round(iw / sa); cy = (ih - ch) / 2; }
+        float[] vr = WpCrop.visible(c, WallpaperManager.FLAG_SYSTEM, iw, ih, sw, sh, null);   // launcher: offset 0.5 (see header)
+        int cx = Math.max(0, Math.round(vr[0])), cy = Math.max(0, Math.round(vr[1]));
+        int cw = Math.min(iw - cx, Math.round(vr[2])), ch = Math.min(ih - cy, Math.round(vr[3]));
         Bitmap cur = Bitmap.createBitmap(src, cx, cy, Math.max(1, cw), Math.max(1, ch));
         if (cur != src) src.recycle();
         while (cur.getWidth() >= tw * 2 && cur.getHeight() >= th * 2) {      // stepwise halving = clean downscale
@@ -143,12 +145,20 @@ final class WallFrost {
         int[] px = new int[tw * th];
         small.getPixels(px, 0, tw, 0, 0, tw, th);
         int[] tmp = new int[tw * th];
+        int[] pi = px.clone();
+        int tb = Math.max(0, Math.min(100, Lucent.g("aodwp_cos_tile_blur", 0)));
+        int ri = Math.max(1, Math.round(tb * 0.6f * den / 2f / 8f));
+        for (int i = 0; i < 3; i++) { box(pi, tmp, tw, th, ri, true); box(tmp, pi, tw, th, ri, false); }
+        for (int i = 0; i < pi.length; i++) pi[i] |= 0xff000000;
+        Bitmap ico = Bitmap.createBitmap(pi, tw, th, Bitmap.Config.ARGB_8888);
         for (int i = 0; i < 3; i++) { box(px, tmp, tw, th, r, true); box(tmp, px, tw, th, r, false); }
         for (int i = 0; i < px.length; i++) px[i] |= 0xff000000;
         small.setPixels(px, 0, tw, 0, 0, tw, th);
         if (my != gen) { small.recycle(); return; }
         texW = tw; texH = th; scrW = sw; scrH = sh; builtBlur = blurDp;
+        bmIco = ico; builtIco = tb;
         bm = small; state = READY;
+        HyperIcons.invalidateFrost();
         Hook.log("wallfrost ready " + tw + "x" + th + " r=" + r + " from " + iw + "x" + ih);
         BigGlass.invalidateAll();
     }
@@ -228,8 +238,8 @@ final class WallFrost {
     }
 
     /** Draws the frost texture into the current clip (plate path). Returns false if it could not be mapped. */
-    static boolean drawTex(Canvas cv, View v, float[] last, android.graphics.Paint p) {
-        Bitmap b = bm;
+    static boolean drawTex(Canvas cv, View v, float[] last, android.graphics.Paint p) { return drawTex(cv, v, last, p, bm); }
+    static boolean drawTex(Canvas cv, View v, float[] last, android.graphics.Paint p, Bitmap b) {
         if (b == null || state != READY) return false;
         chain(v, MM);
         MM.getValues(V);

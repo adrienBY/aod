@@ -70,6 +70,7 @@ public class Hook implements IXposedHookLoadPackage {
             try { HyperGlass.install(lp.classLoader); } catch (Throwable t) { log("glass: " + t); }
             try { HyperIcons.install(lp.classLoader); } catch (Throwable t) { log("icons: " + t); }
             try { HomeClock.install(lp.classLoader); } catch (Throwable t) { log("hclock: " + t); }
+            try { Weather.installHome(lp.classLoader); } catch (Throwable t) { log("wx: " + t); }
             return; }
         if (lp.packageName.startsWith("com.miui.miwallpaper")) { Wp.install(lp.classLoader); return; }
         if ("android".equals(lp.packageName)) { Sys.install(lp.classLoader); return; }
@@ -83,6 +84,7 @@ public class Hook implements IXposedHookLoadPackage {
         Clock.install(cl);
         Fp.install(cl);
         FpDrop.install(cl);
+        try { Weather.installLock(cl); } catch (Throwable t) { log("wx lock: " + t); }
 
         // 1) Keep the AOD-wallpaper secure setting on.
         try {
@@ -255,7 +257,13 @@ public class Hook implements IXposedHookLoadPackage {
         // 8b) v77: SystemUI owns the whole screen-off scene (home fade + wallpaper dim + finish), see Scene.java
         try { Scene.install(cl); } catch (Throwable t) { log("scene install: " + t); }
         try { ShadeDim.install(cl); } catch (Throwable t) { log("shadedim install: " + t); }
+        try { WallDim.install(cl); } catch (Throwable t) { log("walldim install: " + t); }
         try { Scene.installScrim(cl); } catch (Throwable t) { log("scene scrim: " + t); }
+        try { WallClock.installScrim(cl); } catch (Throwable t) { log("wclock scrim: " + t); }
+        try { WallClock.installBurnIn(cl); } catch (Throwable t) { log("wclock burnin: " + t); }
+        try { WallClock.installReveal(cl); } catch (Throwable t) { log("wclock reveal: " + t); }
+        try { WallClock.installDate(cl); } catch (Throwable t) { log("wclock date: " + t); }
+        try { WallClock.installBehindScrim(cl); } catch (Throwable t) { log("wclock behind: " + t); }
         try { Scene.installDebug(cl); } catch (Throwable t) { log("scene dbg: " + t); }
 
         // 9) Debug (aodwp_dbg=1): scrim colours + light reveal amount, deduped.
@@ -386,7 +394,7 @@ public class Hook implements IXposedHookLoadPackage {
                         try {
                             String st = ((Enum<?>) p.thisObject).name();
                             // v77f: while our in-shade dim is live it IS the wallpaper dim: the keyguard/AOD behind scrim stays clear
-                            if (ShadeDim.active() && ("KEYGUARD".equals(st) || "AOD".equals(st))) {
+                            if ((ShadeDim.active() || WallDim.active()) && ("KEYGUARD".equals(st) || "AOD".equals(st))) {
                                 XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", 0f);
                                 try { AodDim.set(p.thisObject, "mAnimationDuration", Long.valueOf(0L)); } catch (Throwable ignored) {}
                                 log("shadedim: " + st + " behind scrim -> 0 (shade dim " + ShadeDim.level + ")");
@@ -401,7 +409,12 @@ public class Hook implements IXposedHookLoadPackage {
                             }
                             // v74: non-super wallpapers just DIM on the AOD (stock puts an opaque black behind-scrim over them)
                             int dim = Lucent.g("aodwp_aod_dim", 50);
-                            if (ShadeDim.active()) { /* v77f: dim lives in the shade */ }
+                            if (AodDim.superWallpaper() && AodDim.live) {   // v87g: LiveWall has no AMBIENT_WALLPAPER: keep the stock black scrim off, it draws its own AOD look
+                                XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", 0f);
+                                try { AodDim.set(p.thisObject, "mAnimationDuration", Long.valueOf(0L)); } catch (Throwable ignored) {}
+                                log("AOD: live wallpaper, behind scrim 0");
+                            }
+                            else if (ShadeDim.active() || WallDim.active()) { /* v77f/v79: the dim lives in the shade / the wallpaper */ }
                             else if (dim >= 0 && dim < 100 && !AodDim.superWallpaper()) {
                                 log("AOD dim via behind scrim " + dim + "%");
                                 XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", dim / 100f);
@@ -867,6 +880,9 @@ class Sys {
     static final String ACTION_WP_LOCK = "fr.adrien.aodwp.WP_LOCK";
     static boolean done, bypass, busy;
     static long busyAt;                       // watchdog: a stuck "busy" would swallow every power press
+    static volatile long pressAt;             // v77l: last power press handled by our sequence
+    static volatile Context pressCtx;
+    static final java.util.WeakHashMap<Object, Float> LAST_BRT = new java.util.WeakHashMap<>();
     static volatile long wpKeepUntil;
     static volatile Runnable pendingSleep;
     static boolean doneReg;
@@ -914,12 +930,12 @@ class Sys {
                         wpKeepUntil = g(c, "aodwp_wpkeep", 1) == 1 ? android.os.SystemClock.uptimeMillis() + sleepMs + 700 : 0;
                         final Object[] args = p.args.clone();
                         android.os.Handler h = (android.os.Handler) XposedHelpers.getObjectField(o, "mHandler");
-                        busy = true; busyAt = android.os.SystemClock.uptimeMillis();
+                        busy = true; busyAt = android.os.SystemClock.uptimeMillis(); pressAt = busyAt; pressCtx = c;
                         if (g(c, "aodwp_shot", 0) == 1) send(c, Shot.ACTION_SEQ, "com.android.systemui");
                         if (own) sendAt(c, Scene.ACTION, "com.android.systemui", android.os.SystemClock.uptimeMillis());
                         sendAt(c, Home.ACTION_OUT, "com.nothing.launcher", android.os.SystemClock.uptimeMillis());
                         Hook.log("power press t=" + android.os.SystemClock.uptimeMillis() + " owner=" + own);
-                        for (String pk : new String[]{"com.miui.miwallpaper.earth", "com.miui.miwallpaper.snowmountain", "com.miui.miwallpaper.geometry"})
+                        for (String pk : new String[]{"com.miui.miwallpaper.earth", "com.miui.miwallpaper.snowmountain", "com.miui.miwallpaper.geometry", "com.adrien.aodwallpaper2"})
                             send(c, ACTION_WP_LOCK, pk);
                         h.postDelayed(new Runnable() { public void run() {
                             try { Hook.log("lockNow t=" + android.os.SystemClock.uptimeMillis()); Wp.call(o, "lockNow", (Object) null); } catch (Throwable t) { Hook.log("lockNow: " + t); }
@@ -944,6 +960,34 @@ class Sys {
                 }
             });
             Hook.log("system power hook ok");
+            // v77l: the AOD's backlight drop (e.g. 39 -> 5 nits) after our lock scene was instant: on the panel it reads as a
+            // black overlay over everything. Shortly after our power sequence, ramp brightness DEcreases slowly instead.
+            try {
+                Class<?> dpc = XposedHelpers.findClass("com.android.server.display.DisplayPowerController", cl);
+                XposedBridge.hookAllMethods(dpc, "animateScreenBrightness", new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        try {
+                            if (p.args.length < 3 || !(p.args[0] instanceof Float) || !(p.args[2] instanceof Float)) return;
+                            float tgt = (Float) p.args[0];
+                            Float last = LAST_BRT.get(p.thisObject);
+                            LAST_BRT.put(p.thisObject, tgt);
+                            Context c = pressCtx;
+                            long age = android.os.SystemClock.uptimeMillis() - pressAt;
+                            if (c == null || pressAt == 0 || age > g(c, "aodwp_doze_ramp_window", 4000)) return;
+                            if (last == null || !(tgt < last - 0.001f)) return;          // only decreases
+                            float rate = g(c, "aodwp_doze_ramp", 35) / 100f;               // brightness units / s
+                            if (rate <= 0f) return;
+                            float r0 = (Float) p.args[2];
+                            if (r0 == 0f || r0 > rate) {
+                                p.args[2] = rate;
+                                if (p.args.length > 3 && p.args[3] instanceof Boolean) p.args[3] = Boolean.TRUE;   // ignore animation limits
+                                Hook.log("doze ramp: " + last + " -> " + tgt + " at " + rate + "/s (was " + r0 + "), " + age + " ms after press");
+                            }
+                        } catch (Throwable t) { Hook.log("doze ramp: " + t); }
+                    }
+                });
+                Hook.log("doze ramp hook ok");
+            } catch (Throwable t) { Hook.log("doze ramp hook: " + t); }
             // Keyguard appearing while awake: its transition ends before the shade owns the wallpaper,
             // so core hides the wallpaper (TO_BACK) for ~20ms -> black frame. Keep it during our sequence.
             try {
@@ -1589,6 +1633,7 @@ class Clock {
         if (cos) {
             try { CosClock.drawLock(v, cv, dg, d); drawn = true; }
             catch (Throwable t) { if (!loggedCos) { loggedCos = true; Hook.log("cos clock draw: " + t); } }
+            try { Weather.lock(v); } catch (Throwable t) { }
             if (!drawn) gm = geom(v, d);
         }
         if (!drawn) for (int i = 0; i < 4; i++) {
@@ -1809,6 +1854,7 @@ class Fp {
                 XposedBridge.hookAllConstructors(dv, new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
                         try { ICONS.add(XposedHelpers.getObjectField(p.thisObject, "ntFpDrawable")); } catch (Throwable t) { Hook.log("fp icon field: " + t); }
+                        HOSTS.put(p.thisObject, Boolean.TRUE);
                     }
                 });
                 XposedHelpers.findAndHookMethod(ld, "draw", android.graphics.Canvas.class, new XC_MethodHook() {
@@ -1820,6 +1866,10 @@ class Fp {
                         if (!iconKey().equals(iconStyle)) loadIcon();   // keeps drawing the old one until the new one is ready
                         android.graphics.Rect r = d.getBounds();
                         float sc = Lucent.g("aodwp_fp_icon_scale", 100) / 100f;
+                        if (sc > 1f) {                           // v82: a bigger icon draws past its view: don't cut its glow square
+                            unclip(d.getCallback());
+                            synchronized (HOSTS) { for (Object h : HOSTS.keySet()) unclip(h); }
+                        }
                         float half = Math.min(r.width(), r.height()) * sc / 2f;
                         android.graphics.RectF dst = new android.graphics.RectF(r.exactCenterX() - half, r.exactCenterY() - half, r.exactCenterX() + half, r.exactCenterY() + half);
                         IP.setAlpha(d.getAlpha());
@@ -1831,6 +1881,42 @@ class Fp {
             android.os.HandlerThread ht = new android.os.HandlerThread("aodwp-fp"); ht.start(); bg = new android.os.Handler(ht.getLooper());
             Hook.log("fp hooks ok (udfps=" + (uv != null) + " icon=" + (dv != null && ld != null) + ")");
         } catch (Throwable t) { Hook.log("fp install: " + t); }
+    }
+
+    static final java.util.WeakHashMap<Object, Boolean> UNCLIPPED = new java.util.WeakHashMap<>();
+    /** Lets the lock-screen fingerprint icon draw outside its view (and the few containers around it). Once per view. */
+    static final java.util.WeakHashMap<Object, Boolean> HOSTS = new java.util.WeakHashMap<>();
+    static void unclip(Object host) {
+        if (!(host instanceof android.view.View) || UNCLIPPED.containsKey(host)) return;
+        if (!((android.view.View) host).isAttachedToWindow()) return;
+        UNCLIPPED.put(host, Boolean.TRUE);
+        try {
+            android.view.View x = (android.view.View) host;
+            StringBuilder sb = new StringBuilder();
+            if (x instanceof android.view.ViewGroup) {           // its own children (the icon image) too
+                android.view.ViewGroup hg = (android.view.ViewGroup) x;
+                hg.setClipChildren(false); hg.setClipToPadding(false);
+                for (int i = 0; i < hg.getChildCount(); i++) {
+                    android.view.View ch = hg.getChildAt(i);
+                    ch.setClipToOutline(false); ch.setClipBounds(null);
+                    if (ch instanceof android.view.ViewGroup) { ((android.view.ViewGroup) ch).setClipChildren(false); ((android.view.ViewGroup) ch).setClipToPadding(false); }
+                    sb.append(" [").append(ch.getClass().getSimpleName()).append(' ').append(ch.getWidth()).append('x').append(ch.getHeight()).append(']');
+                }
+            }
+            sb.append(" <- ").append(x.getClass().getSimpleName()).append(' ').append(x.getWidth()).append('x').append(x.getHeight());
+            x.setClipToOutline(false);
+            x.setClipBounds(null);
+            if (x instanceof android.widget.ImageView) ((android.widget.ImageView) x).setCropToPadding(false);
+            for (int i = 0; i < 5; i++) {
+                Object p = x.getParent();
+                if (!(p instanceof android.view.ViewGroup)) break;
+                android.view.ViewGroup g = (android.view.ViewGroup) p;
+                g.setClipChildren(false); g.setClipToPadding(false); g.setClipToOutline(false);
+                sb.append(" <- ").append(g.getClass().getSimpleName()).append(' ').append(g.getWidth()).append('x').append(g.getHeight());
+                x = g;
+            }
+            Hook.log("fp icon: unclipped" + sb);
+        } catch (Throwable t) { Hook.log("fp unclip: " + t); }
     }
 
     /** v39: the unlock went through: fade the press animation out instead of letting it linger over home. */
@@ -2232,15 +2318,15 @@ class Fx {
 
 /** v74 (SystemUI): is the current wallpaper a MIUI "super" wallpaper (which dims itself for the AOD)? Cached 2 s. */
 final class AodDim {
-    static long at; static boolean sup;
+    static long at; static boolean sup, live;
     static boolean superWallpaper() {
         long now = android.os.SystemClock.uptimeMillis();
         if (now - at < 2000 && at != 0) return sup;
-        at = now;
+        at = now; live = false;
         try {
             Context c = (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
             android.app.WallpaperInfo wi = c == null ? null : android.app.WallpaperManager.getInstance(c).getWallpaperInfo();
-            sup = wi != null && wi.getPackageName() != null && wi.getPackageName().startsWith("com.miui.miwallpaper");
+            sup = wi != null && wi.getPackageName() != null && (wi.getPackageName().startsWith("com.miui.miwallpaper") || (live = "com.adrien.aodwallpaper2.LiveWall".equals(wi.getServiceName())));   // v87g: LiveWall dims itself too
         } catch (Throwable t) { sup = true; }   // unknown -> keep the old behaviour
         return sup;
     }

@@ -102,6 +102,9 @@ final class ShadeDim {
             c.registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context x, Intent i) {
                     if (active()) { Hook.log("shadedim: screen on -> release"); release(Math.max(0, Lucent.g("aodwp_scene_dim_out_ms", 260))); }
+                    kgRestore("screen on");
+                    try { Curtain.abort("screen on"); } catch (Throwable ignored) {}
+                    try { WallDim.wake("screen on"); } catch (Throwable ignored) {}
                 }
             }, f);
         } catch (Throwable t) { Hook.log("shadedim reg: " + t); }
@@ -115,9 +118,62 @@ final class ShadeDim {
         Hook.log("shadedim: start -> " + d + " (target brightness " + B + ", keyguard scrim " + kg + ") over " + dur + " ms");
     }
 
+    // ---------------------------------------------------------------- v77k: fade the lock-screen window content in
+    // The shade (keyguard) window is hidden at the window level until ~0.54 s after the scene starts, then shows in one
+    // frame (clock + status bar "pop"). Views cannot see that, so its root alpha is held at 0 and faded in on the
+    // OxygenOS alpha spring from that moment. Always restored to 1: at the end, on screen-on, going-away, failsafe.
+    static volatile boolean kgFading;
+    static long kgT0;
+    static final Runnable KG_FAILSAFE = new Runnable() { public void run() { kgRestore("failsafe"); } };
+
+    static void kgStart(final long t0) {
+        if (Lucent.g("aodwp_scene_kgfade", 0) != 1) return;
+        MAIN.post(new Runnable() { public void run() {
+            try {
+                View r = realRoot();
+                if (r == null) { Hook.log("kgfade: no shade root"); return; }
+                kgT0 = t0; kgFading = true;
+                r.setAlpha(0f);
+                MAIN.removeCallbacks(KG_FAILSAFE);
+                MAIN.postDelayed(KG_FAILSAFE, Math.max(0, Lucent.g("aodwp_scene_kg_delay", 60)) + Math.max(100, Lucent.g("aodwp_scene_kg_ms", 700)) + 1500);
+                Choreographer.getInstance().postFrameCallback(KG_PUMP);
+                Hook.log("kgfade: start");
+            } catch (Throwable t) { kgRestore("start error " + t); }
+        } });
+    }
+
+    static final Choreographer.FrameCallback KG_PUMP = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long ns) {
+            if (!kgFading) return;
+            try {
+                View r = realRoot();
+                if (r == null) { kgRestore("root gone"); return; }
+                long dl = Math.max(0, Lucent.g("aodwp_scene_kg_delay", 60));
+                float dur = Math.max(100, Lucent.g("aodwp_scene_kg_ms", 700));
+                float f = (SystemClock.uptimeMillis() - kgT0 - dl) / dur;
+                if (f >= 1f) { kgRestore("done"); return; }
+                r.setAlpha(f <= 0f ? 0f : OSpring.ALPHA.getInterpolation(f));
+                Choreographer.getInstance().postFrameCallback(this);
+            } catch (Throwable t) { kgRestore("pump error " + t); }
+        }
+    };
+
+    static void kgRestore(final String why) {
+        Runnable r = new Runnable() { public void run() {
+            boolean was = kgFading;
+            kgFading = false;
+            MAIN.removeCallbacks(KG_FAILSAFE);
+            try { View v = realRoot(); if (v != null && v.getAlpha() != 1f) v.setAlpha(1f); } catch (Throwable ignored) {}
+            if (was) Hook.log("kgfade: restored (" + why + ")");
+        } };
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run(); else MAIN.post(r);
+    }
+
     /** Doze machine reached the AOD: Nothing's own AOD dim fades in now (~130 ms) -> fade ours out in step. */
     static void onDoze(String st) {
+        try { Curtain.onDoze(st); } catch (Throwable t) { Hook.log("curtain doze: " + t); }
         if (!"DOZE_AOD".equals(st)) return;
+        try { WallClock.onDoze(); } catch (Throwable t) { Hook.log("wclock doze: " + t); }
         long ms = Math.max(0, Lucent.g("aodwp_scene_dim_aod_ms", 150));
         try { Scene.fadeMaskOut(ms); } catch (Throwable t) { Hook.log("shadedim mask: " + t); }
         if (!active()) return;

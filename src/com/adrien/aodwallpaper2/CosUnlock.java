@@ -287,4 +287,43 @@ class CosUnlock {
         HyperUnlock.inActive = true;
         va.start();
     }
+
+    /** v79: lock = the unlock played backwards (items grow back toward the camera, blur, fade; dock slides down),
+     *  the same timeline sped up to aodwp_cos_lock_ms (650). Ends hidden in the unlock's start pose; in() resets. */
+    static boolean out(final View root) {
+        try {
+            if (!prepare(root)) return false;
+            final int dur = Math.max(150, Lucent.g("aodwp_cos_lock_ms", 280));
+            final ValueAnimator va = ValueAnimator.ofFloat(0f, 1f);
+            va.setInterpolator(new LinearInterpolator());
+            va.setDuration(dur);
+            va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override public void onAnimationUpdate(ValueAnimator a) {
+                    try {
+                        float p = a.getAnimatedFraction();
+                        frame((1f - p) * TOTAL_MS);
+                        View r = rootV;                          // v80: fast clean exit - own alpha curve, no blur
+                        if (r != null) {
+                            float pa = Math.min(1f, p / Math.max(0.2f, Lucent.g("aodwp_cos_lock_fade_pct", 70) / 100f));
+                            float q = 1f - pa;
+                            r.setAlpha(q * q);
+                            if (Lucent.g("aodwp_cos_lock_blur", 0) == 0) setFx(r, 0);
+                        }
+                    } catch (Throwable e) { Hook.log("cosunlock out tick: " + e); }
+                }
+            });
+            va.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator an) { if (anim == va) anim = null; }
+            });
+            anim = va;
+            frame(TOTAL_MS);
+            va.start();
+            Hook.log("cosunlock out (reverse, " + dur + " ms)");
+            return true;
+        } catch (Throwable t) {
+            Hook.log("cosunlock out: " + t);
+            try { cancel(); } catch (Throwable e) { }
+            return false;
+        }
+    }
 }
