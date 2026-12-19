@@ -33,7 +33,7 @@ final class WallDim {
     static long a0;
     static TimeInterpolator ip;
     static volatile boolean anim;
-    static boolean pumping;
+    static boolean pumping, hiRate;
     static Handler H;
 
     static boolean on() { return Lucent.g("aodwp_walldim", 1) == 1; }
@@ -80,6 +80,13 @@ final class WallDim {
         if (s == null || !s.isValid()) return false;
         boolean wcg = false;
         try { wcg = XposedHelpers.getBooleanField(e, "mWideColorGamut"); } catch (Throwable ignored) {}
+        try {                                                   // v108: ask the display for 120 Hz while the clock moves here
+            boolean fast = WallClock.unlockAnimating() || WallClock.animating() || Stage.moving();
+            if (fast != hiRate && android.os.Build.VERSION.SDK_INT >= 31) {
+                hiRate = fast;
+                s.setFrameRate(fast ? 120f : 0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ALWAYS);
+            }
+        } catch (Throwable ignored) {}
         Canvas c;
         try { c = wcg ? (Canvas) XposedHelpers.callMethod(s, "lockHardwareWideColorGamutCanvas") : s.lockHardwareCanvas(); }
         catch (Throwable t) { return false; }
@@ -92,7 +99,12 @@ final class WallDim {
             c.drawBitmap(b, null, f, null);
             float l = level;
             if (l > 0.003f) c.drawColor(Math.round(255 * Math.min(1f, l)) << 24);
+            float sd = Stage.dim();                             // v105: the lock screen's dim, under the staged clock
+            if (sd > 0.003f) c.drawColor(Math.round(255 * sd) << 24);
+            try { Probe.wallDraw(); } catch (Throwable ignored) {}
             try { WallClock.drawOn(c, f, e); } catch (Throwable t) { Hook.log("wclock draw: " + t); WallClock.phase = 0; }
+            try { WallClock.drawUnlock(c, f, e); } catch (Throwable t) { Hook.log("wclock unlock draw: " + t); WallClock.unlockEnd("draw error"); }
+            try { Stage.draw(c, f, e); } catch (Throwable t) { Hook.log("stage draw: " + t); Stage.die("draw error"); }
             try { XposedHelpers.setBooleanField(e, "mDrawn", true); } catch (Throwable ignored) {}
         } finally {
             try { s.unlockCanvasAndPost(c); } catch (Throwable ignored) {}
@@ -116,6 +128,7 @@ final class WallDim {
 
     /** Power press (lock from an unlocked screen). */
     static void lock(long t0) {
+        try { WallClock.unlockEnd("lock"); } catch (Throwable ignored) {}
         if (!handles()) return;
         try { WallClock.capture(t0); } catch (Throwable t) { Hook.log("wclock: " + t); }
         go(level, aodDim(), t0, Math.max(100, Lucent.g("aodwp_walldim_ms", 900)), LOCK_EASE);   // v81: a real 700 ms curve (the 320 spring was done in ~200 ms)
@@ -150,7 +163,8 @@ final class WallDim {
     static final Choreographer.FrameCallback PUMP = new Choreographer.FrameCallback() {
         @Override public void doFrame(long ns) {
             try {
-                boolean clk = WallClock.animating();
+                WallClock.frameMs = ns / 1000000L;               // v101: vsync time (same clock as uptimeMillis)
+                boolean clk = WallClock.animating() || WallClock.unlockAnimating();
                 if (!anim && !clk) { pumping = false; redraw(); return; }
                 if (anim) {
                     float f = (SystemClock.uptimeMillis() - a0) / adur;
@@ -158,7 +172,7 @@ final class WallDim {
                     else level = from + (to - from) * ip.getInterpolation(Math.max(0f, f));
                 }
                 redraw();
-                if (anim || WallClock.animating()) Choreographer.getInstance().postFrameCallback(this);
+                if (anim || WallClock.animating() || WallClock.unlockAnimating()) Choreographer.getInstance().postFrameCallback(this);
                 else pumping = false;
             } catch (Throwable t) {
                 pumping = false; anim = false; failed = true; level = 0f;      // never leave the wallpaper dimmed

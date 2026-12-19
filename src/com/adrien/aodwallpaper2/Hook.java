@@ -37,6 +37,7 @@ public class Hook implements IXposedHookLoadPackage {
     static void log(String s) { XposedBridge.log(TAG + s); }
 
     static void sendGoingAway(String why) {
+        try { WallClock.unlockArm(why); } catch (Throwable t) { log("wclock unlock: " + t); }   // v101: before onUnlock (the view must hold still)
         try { Fp.unlocked(); } catch (Throwable ignored) {}
         try { CosClock.onUnlock(); } catch (Throwable ignored) {}
         try { Scene.abortAll("going away: " + why); } catch (Throwable ignored) {}
@@ -59,7 +60,8 @@ public class Hook implements IXposedHookLoadPackage {
     static void homeBroadcast(Context c, String action) {
         try {
             c.sendBroadcast(new Intent(action).setPackage("com.nothing.launcher")
-                .putExtra("drop", FpDrop.active).addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
+                .putExtra("drop", FpDrop.active).putExtra("wpu", Home.ACTION_IN.equals(action) && WallClock.unlockArmed())
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
         } catch (Throwable t) { log("broadcast " + action + ": " + t); }
     }
 
@@ -332,6 +334,7 @@ public class Hook implements IXposedHookLoadPackage {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     try {
                         int st = XposedHelpers.getIntField(p.thisObject, "mPendingScreenState");
+                        try { Probe.display(st); } catch (Throwable ignored) {}
                         if (st != 3 && st != 4) return; // Display.STATE_DOZE / DOZE_SUSPEND
                         long left = sleepAt + Home.g("aodwp_doze_hold", 750) - android.os.SystemClock.uptimeMillis();
                         if (left <= 5 || left > 3000) return;

@@ -189,6 +189,21 @@ final class Scene {
         boolean inter = interactive();
         Hook.log("scene: KeyguardTransitionHandler.startAnimation type=" + type + " flags=" + hex(flags) + " appearing=" + appear
             + " changes=" + changes.size() + " interactive=" + inter + " stampAge=" + (stampAt == 0 ? -1 : n - stampAt) + " t=" + n);
+        if ((flags & 0x100) != 0) { try { Stage.gone = true; Stage.die("keyguard going away"); } catch (Throwable ignored) {} }
+        if ((flags & 0x100) != 0 && WallClock.unlockArmed()) {   // v101: going away = the keyguard vanishes now
+            boolean home = false, app = false; StringBuilder roles = new StringBuilder();
+            for (int i = 0; i < changes.size(); i++) {
+                Object ch = changes.get(i);
+                int md = (Integer) XposedHelpers.callMethod(ch, "getMode"), fl = (Integer) XposedHelpers.callMethod(ch, "getFlags");
+                int at = -1;
+                try { Object ti = XposedHelpers.callMethod(ch, "getTaskInfo"); if (ti != null) at = (Integer) XposedHelpers.callMethod(ti, "getActivityType"); } catch (Throwable ignored) {}
+                boolean opening = md == 1 || md == 3;           // TRANSIT_OPEN / TRANSIT_TO_FRONT
+                if (opening && ((fl & 2) != 0 || at == 2)) home = true;   // the wallpaper, or the home task
+                if (opening && at == 1) app = true;              // an app task (unlocking into an app)
+                roles.append(i == 0 ? "" : " ").append("m").append(md).append("/f").append(hex(fl)).append("/a").append(at);
+            }
+            try { WallClock.unlockGo(n, home, app, roles.toString()); } catch (Throwable t) { Hook.log("wclock unlock go: " + t); }
+        }
         if (cur != null && (cur.finished || n - cur.pre > 4000)) cur = null;   // stale run (never started) must not block later locks
         if (!appear || !owner() || cur != null) return;
         boolean stamped = stampAt != 0 && n - stampAt < 2000;

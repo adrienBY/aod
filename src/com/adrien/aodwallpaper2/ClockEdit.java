@@ -130,8 +130,8 @@ final class ClockEdit extends View {
         float x0 = (getWidth() - pw) / 2f, y0 = dp * 12;
         scr.set(x0, y0, x0 + pw, y0 + ph);
         k = pw / W;
-        CosClock.fitL = scr.left + 14 * dp * k;
-        CosClock.fitW = Math.max(0f, pw - 28 * dp * k);
+        cc.fitL = scr.left + 14 * dp * k;
+        cc.fitW = Math.max(0f, pw - 28 * dp * k);
         float s = W * size / 1000f * k;
         int w = Math.max(1, Math.min(1000, Math.round(st.get("aodwp_cos_clock_wght", 560) / 10f) * 10));
         int h = Math.max(1, Math.min(1000, Math.round(hght / 5f) * 5));

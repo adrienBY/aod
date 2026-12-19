@@ -43,6 +43,50 @@ final class CosClock {
     /** v84: the module app (editor) uses this class too, where the Xposed API (and so class Hook) doesn't exist. */
     static void clog(String m) { try { Hook.log(m); } catch (Throwable ignored) {} }
 
+    /** v112 Glass font: Bodoni Moda (SIL OFL, assets/GlassClock_OFL.txt) - a Didone like HyperOS 4's clock face. */
+    static final String GFONT = "GlassClock.ttf";
+    static final float G_DH = 0.76f;                     // its digit height in em (measured)
+    private static Typeface gface; private static boolean gtried;
+    static synchronized Typeface glassFace(Context c) {
+        if (gtried) return gface;
+        gtried = true;
+        try { gface = new Typeface.Builder(c.createPackageContext(MOD, 0).getAssets(), GFONT).build(); }
+        catch (Throwable t) { clog("glass font (assets): " + t); }
+        if (gface == null) try {
+            java.io.InputStream in = CosClock.class.getClassLoader().getResourceAsStream("assets/" + GFONT);
+            if (in != null) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] b = new byte[8192]; int n;
+                while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+                in.close();
+                byte[] all = bo.toByteArray();
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocateDirect(all.length); bb.put(all); bb.flip();
+                android.graphics.fonts.Font f = new android.graphics.fonts.Font.Builder(bb).build();
+                gface = new Typeface.CustomFallbackBuilder(new android.graphics.fonts.FontFamily.Builder(f).build()).build();
+            }
+        } catch (Throwable t) { clog("glass font (classloader): " + t); }
+        clog(gface == null ? "glass font missing" : "glass font ok");
+        return gface;
+    }
+    private static Paint glassPaint(Typeface tf, int w) {
+        int wg = Math.max(400, Math.min(900, w));
+        int op = Math.max(6, Math.min(96, gOpsz));        // v114: opsz 6 = the heavy-hairline cut (96 vanished into outlines)
+        Integer k = (1 << 29) | (op << 12) | wg;
+        Paint p;
+        synchronized (VAR) { p = VAR.get(k); }
+        if (p != null) return p;
+        p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTypeface(tf); p.setFontVariationSettings("'wght' " + wg + ", 'opsz' " + op);
+        synchronized (VAR) { Paint q = VAR.get(k); if (q != null) return q; VAR.put(k, p); }
+        return p;
+    }
+
+    private static Paint P100; private static int p100W = -1, p100O = -1;
+    private static synchronized Paint p100(Typeface tf, int w) {
+        if (P100 == null || p100W != w || p100O != gOpsz) { P100 = new Paint(glassPaint(tf, w)); P100.setTextSize(100f); p100W = w; p100O = gOpsz; }
+        return P100;
+    }
+
     static synchronized Typeface face(Context c) {
         if (tried) return face;
         tried = true;
@@ -72,22 +116,25 @@ final class CosClock {
 
     private static final java.util.LinkedHashMap<Integer, Paint> VAR =
         new java.util.LinkedHashMap<Integer, Paint>(32, 0.75f, true) {
-            @Override protected boolean removeEldestEntry(java.util.Map.Entry<Integer, Paint> e) { return size() > 64; }
+            @Override protected boolean removeEldestEntry(java.util.Map.Entry<Integer, Paint> e) { return size() > 256; }   // v109: a morph path + the wake stretch overflowed 64
         };
 
     /** Paint with the variation applied; cached (a variation = a native typeface instance). */
-    private static synchronized Paint varPaint(Typeface tf, int w, int h) {
+    // v109: the native typeface is made OUTSIDE the lock (the warm thread used to hold it ~2 ms per Paint while the
+    // wallpaper thread waited for its own, cached one -> 25-60 ms frames during the unlock morph)
+    private static Paint varPaint(Typeface tf, int w, int h) {
         Integer k = (w << 11) | h | (tf == null ? 1 << 30 : 0);
-        Paint p = VAR.get(k);
-        if (p == null) {
-            p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            if (tf != null) { p.setTypeface(tf); p.setFontVariationSettings("'wght' " + w + ", 'HGHT' " + h); }
-            else { p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-                   p.setFontVariationSettings("'wght' " + Math.max(100, Math.min(900, w))); }
-            VAR.put(k, p);
-        }
+        Paint p;
+        synchronized (VAR) { p = VAR.get(k); }
+        if (p != null) return p;
+        p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        if (tf != null) { p.setTypeface(tf); p.setFontVariationSettings("'wght' " + w + ", 'HGHT' " + h); }
+        else { p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+               p.setFontVariationSettings("'wght' " + Math.max(100, Math.min(900, w))); }
+        synchronized (VAR) { Paint q = VAR.get(k); if (q != null) return q; VAR.put(k, p); }
         return p;
     }
+    static boolean hasPaint(int w, int h) { Integer k = (w << 11) | h; synchronized (VAR) { return VAR.containsKey(k); } }
 
     static float lerp(float a, float b, float t) { return a + (b - a) * t; }
     static int lerpColor(int a, int b, float t) {
@@ -103,6 +150,46 @@ final class CosClock {
     // ---------------------------------------------------------------- instance (one per view)
     private static final String[] DIG = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
     final Path[] glyph = {new Path(), new Path(), new Path(), new Path()};
+    /** v110: which parts draw - bits 0-3 the digits, 16 the dot (the morphs draw hours and minutes on two springs). */
+    int mask = 31;
+    /** v111 "Glass" style (HyperOS 4): a see-through fill and a bright edge. Per process, read with the other settings. */
+    static volatile boolean gOn; static volatile float gFill = 0.40f, gRim = 0.55f, gRimW = 0.005f;
+    static volatile int gOpsz = 6; static volatile float gBold = 0.047f;   // v114: glass cut + even emboldening (of size)
+    /** v114: digit d of the glass font at text size 100, emboldened by a pen that is round AFTER the clock's anisotropic
+     *  stretch (ratio = vertical / horizontal stretch), so every stroke gains the same width on screen. Cached: path ops
+     *  cost ~1 ms, the morphs rebuild the layout every frame. */
+    private static final java.util.LinkedHashMap<Long, Path> BOLD = new java.util.LinkedHashMap<Long, Path>(64, 0.75f, true) {
+        protected boolean removeEldestEntry(java.util.Map.Entry<Long, Path> e) { return size() > 96; } };
+    private static final Paint BP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Matrix BM = new Matrix();
+    static Path boldDigit(Paint p100, int wg, int d, float ratio, float w100) {
+        int rq = Math.max(1, Math.min(4000, Math.round(ratio * 20f))), wq = Math.max(0, Math.min(4000, Math.round(w100 * 4f)));
+        long key = ((long) wg << 48) | ((long) gOpsz << 40) | ((long) d << 32) | ((long) rq << 16) | wq;
+        synchronized (BOLD) {
+        Path c = BOLD.get(key); if (c != null) return c;
+        Path g = new Path(), st = new Path();
+        p100.getTextPath(DIG[d], 0, 1, 0f, 0f, g);
+        if (wq > 0) {
+            float r = rq / 20f;
+            BM.setScale(1f, r); g.transform(BM);
+            BP.setStyle(Paint.Style.STROKE); BP.setStrokeJoin(Paint.Join.ROUND); BP.setStrokeWidth(wq / 4f);
+            BP.getFillPath(g, st);
+            if (!g.op(st, Path.Op.UNION)) g.addPath(st);
+            BM.setScale(1f, 1f / r); g.transform(BM);
+        }
+        BOLD.put(key, g);
+        return g;
+        }
+    }
+    static volatile boolean gAccent;
+    static void glassRead(int style, int fill, int rim, int rimW) {
+        gOn = style == 1; gFill = fill / 100f; gRim = rim / 100f; gRimW = rimW / 10000f;
+    }
+    static volatile boolean gDigits = true;
+    static void glassCut(int opsz, int bold, int digits) { gOpsz = Math.max(6, Math.min(96, opsz)); gBold = Math.max(0, Math.min(200, bold)) / 1000f; gDigits = digits == 1; }
+    private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG), inner = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private android.graphics.BlurMaskFilter innerBlur; private float innerBlurR;
+    private float lastSize;
     final RectF dot = new RectF();
     final RectF bounds = new RectF();
     boolean aodPose;                                   // v81: WallClock's copy: always the AOD pose
@@ -120,6 +207,7 @@ final class CosClock {
     // last inputs
     private int kD = -1, kW, kH, kTop, kBot, kRed;
     private float kSize, kDot, kAnchor, kAlign, kY, kTrack, kXs = 1f;
+    private boolean kG, kDg; private int kOp = -1; private float kBo = -1f;
     /** v84: horizontal stretch of the digits (1 = font width), set by pose() before build(). */
     float xs = 1f;
 
@@ -134,19 +222,29 @@ final class CosClock {
      * @return true when the geometry changed
      */
     /** v42: horizontal room inside the clock view (view coords), set by pose() before build(); 0 = unlimited. */
-    static float fitL, fitW;
+    float fitL, fitW;                               // v101: per instance (was static: shared with the wallpaper thread)
 
+    /** v101: one build at a time - the cached variation Paints (text size!) are shared by the view and the wallpaper thread. */
+    static final Object BUILD = new Object();
     boolean build(Context c, int[] dg, int w, int h, float size, float dotT, float anchorX, float align, float top,
+                  float track, int colTop, int colBot, int colRed) {
+        synchronized (BUILD) { return build0(c, dg, w, h, size, dotT, anchorX, align, top, track, colTop, colBot, colRed); }
+    }
+    private boolean build0(Context c, int[] dg, int w, int h, float size, float dotT, float anchorX, float align, float top,
                   float track, int colTop, int colBot, int colRed) {
         int d = dg[0] * 1000 + dg[1] * 100 + dg[2] * 10 + dg[3];
         if (d == kD && w == kW && h == kH && size == kSize && dotT == kDot && anchorX == kAnchor && align == kAlign
-            && top == kY && track == kTrack && xs == kXs && colTop == kTop && colBot == kBot && colRed == kRed) return false;
+            && top == kY && track == kTrack && xs == kXs && colTop == kTop && colBot == kBot && colRed == kRed && gOn == kG && gOpsz == kOp && gBold == kBo && gDigits == kDg) return false;
+        kG = gOn; kOp = gOpsz; kBo = gBold; kDg = gDigits;
         kD = d; kW = w; kH = h; kSize = size; kDot = dotT; kAnchor = anchorX; kAlign = align; kY = top; kTrack = track; kXs = xs;
         kTop = colTop; kBot = colBot; kRed = colRed;
-        Typeface tf = face(c);
-        Paint p = varPaint(tf, w, h);
+        Typeface gTf = gOn ? glassFace(c) : null;
+        boolean gl = gTf != null;
+        Typeface tf = gl ? gTf : face(c);
+        Paint p = gl ? glassPaint(gTf, w) : varPaint(tf, w, h);
         p.setTextSize(size);
-        float adv = p.measureText("0") + track * size;
+        boolean cd = gl && gDigits;                      // v117: the module's own glass digits (ClockDigits)
+        float adv = cd ? ClockDigits.PITCH * em(h) * size / ClockDigits.H + track * size : p.measureText("0") + track * size;
         float dotS;
         if (!fallback) { p.getTextPath(":", 0, 1, 0, 0, colon); colon.computeBounds(tmp, true); dotS = tmp.width(); }
         else dotS = (0.054f + 0.000176f * w) * size;
@@ -158,22 +256,35 @@ final class CosClock {
         if (total * xs > maxW && total > 0) {
             float k = maxW / (total * xs);
             size *= k; p.setTextSize(size);
-            adv = p.measureText("0") + track * size; dotS *= k; gap *= k;
+            adv = cd ? ClockDigits.PITCH * em(h) * size / ClockDigits.H + track * size : p.measureText("0") + track * size; dotS *= k; gap *= k;
             total = 4 * adv - track * size + gap;
         }
         float totS = total * xs;                         // v84: width after the horizontal stretch
         float x0 = anchorX - totS * align;
         if (fitW > 0) x0 = Math.max(fitL, Math.min(x0, fitL + fitW - totS));
         float base = top + ASC * size;
+        lastSize = size;                                 // v111: the glass edge scales with the digits
         // fallback font: stretch the light sans digits (~0.71 em) downwards to the height OPPOBigClock06 has at this
         // HGHT (measured: 0.915 em at HGHT 50, 2.54 em at 550, ~linear)
-        float stretch = fallback ? Math.max(1f, (0.915f + (h - 50) * 0.00325f) / 0.71f) : 1f;
+        float stretch = cd ? 1f : gl ? em(h) / G_DH : fallback ? Math.max(1f, (0.915f + (h - 50) * 0.00325f) / 0.71f) : 1f;
+        float dTop = gl ? G_DH : 0.71f;                  // digit height (em) of the font that is stretched
+        float adv0 = p.measureText("0");
         float minBottom = Float.MAX_VALUE;
         bounds.setEmpty();
         for (int i = 0; i < 4; i++) {
             float x = x0 + i * adv + (i >= 2 ? gap : 0f);
-            p.getTextPath(DIG[dg[i] % 10], 0, 1, x, base, glyph[i]);
-            if (stretch != 1f) { mx.setScale(1f, stretch, 0, base - 0.71f * size); glyph[i].transform(mx); }
+            if (gl && !cd) x += (adv0 - p.measureText(DIG[dg[i] % 10])) * 0.5f;   // proportional figures, centred in a tabular cell
+            if (cd) {
+                float ku = em(h) * size / ClockDigits.H;    // same digit height as the font path: em(h) x size
+                mx.setScale(ku, ku); mx.postTranslate(x, top); ClockDigits.get(dg[i] % 10).transform(mx, glyph[i]);
+                glyph[i].setFillType(Path.FillType.EVEN_ODD);
+            } else if (gl && gBold > 0f) {
+                float k100 = size / 100f;
+                Path bp = boldDigit(p100(gTf, w), Math.max(400, Math.min(900, w)), dg[i] % 10, stretch / Math.max(0.05f, xs), gBold * 100f / Math.max(0.05f, xs));
+                mx.setScale(k100, k100); mx.postTranslate(x, base); bp.transform(mx, glyph[i]);
+            } else p.getTextPath(DIG[dg[i] % 10], 0, 1, x, base, glyph[i]);
+            if (!cd) glyph[i].setFillType(Path.FillType.WINDING);
+            if (stretch != 1f) { mx.setScale(1f, stretch, 0, base - dTop * size); glyph[i].transform(mx); }
             if (xs != 1f) { mx.setScale(xs, 1f, x0, 0f); glyph[i].transform(mx); }
             glyph[i].computeBounds(tmp, true);
             minBottom = Math.min(minBottom, tmp.bottom);
@@ -200,6 +311,23 @@ final class CosClock {
     }
 
     void draw(Canvas cv, float alpha) { draw(cv, alpha, alpha); }
+    /** v101: the last build's inputs (WallClock's unlock copy interpolates between two of them). */
+    void inputs(float[] o) {
+        o[0] = kW; o[1] = kH; o[2] = kSize; o[3] = kDot; o[4] = kAnchor; o[5] = kAlign; o[6] = kY; o[7] = kTrack; o[8] = kXs;
+        o[9] = fitL; o[10] = fitW;
+    }
+    /** v101: pre-creates a variation Paint (the unlock morph visits ~70 of them in ~70 frames). */
+    static void warm(Context c, int w, int h) { try { varPaint(face(c), w, h); } catch (Throwable ignored) {} }
+    /** v112: identity of the last layout (GlassFx rebuilds its height map when it changes). */
+    int layoutKey() {
+        int k = kD * 31 + kW; k = k * 31 + kH; k = k * 31 + Float.floatToIntBits(kSize); k = k * 31 + Float.floatToIntBits(kAnchor);
+        k = k * 31 + Float.floatToIntBits(kY); k = k * 31 + Float.floatToIntBits(kXs); k = k * 31 + Float.floatToIntBits(kTrack);
+        return k * 31 + (kG ? 1 : 0) + Float.floatToIntBits(kDot) * 7;
+    }
+    float dotA() { return dotA; }
+    android.graphics.RectF dotRect() { return dot; }
+    /** v105: the digits of the last build. */
+    void digitsOf(int[] o) { int d = Math.max(0, kD); o[0] = d / 1000; o[1] = (d / 100) % 10; o[2] = (d / 10) % 10; o[3] = d % 10; }
     int colTop() { return kTop; }
     int colBot() { return kBot; }
     int colRed() { return kRed; }
@@ -224,11 +352,13 @@ final class CosClock {
         int a = Math.round(255 * Math.max(0f, Math.min(1f, alphaMain)));
         int ar = Math.round(255 * Math.max(0f, Math.min(1f, alphaRed)));
         fill.setColor(0xFF000000);
-        if (ar > 0) { fill.setShader(sRed); fill.setAlpha(ar); cv.drawPath(glyph[0], fill); }
+        int mk = mask;
+        if (gOn) { drawGlass(cv, a, ar, sMain, sRed, mk); return; }
+        if (ar > 0 && (mk & 1) != 0) { fill.setShader(sRed); fill.setAlpha(ar); cv.drawPath(glyph[0], fill); }
         if (a > 0) {
             fill.setShader(sMain); fill.setAlpha(a);
-            for (int i = 1; i < 4; i++) cv.drawPath(glyph[i], fill);
-            if (dotA > 0f) {
+            for (int i = 1; i < 4; i++) if ((mk >> i & 1) != 0) cv.drawPath(glyph[i], fill);
+            if (dotA > 0f && (mk & 16) != 0) {
                 fill.setAlpha(Math.round(a * dotA));
                 float r = dot.width() * 0.5f;
                 cv.drawRoundRect(dot, r, r, fill);
@@ -236,6 +366,35 @@ final class CosClock {
         }
         fill.setShader(null);
         if (matK > 0.004f && (a > 0 || ar > 0)) try { drawMat(cv, a, ar); } catch (Throwable t) { matK = 0; }
+    }
+
+    /** v111 Glass: each digit on its own - a faint fill, then its outline (overlapping digits keep both edges, as HyperOS). */
+    private void drawGlass(Canvas cv, int a, int ar, Shader sMain, Shader sRed, int mk) {
+        float rw = Math.max(1.6f, lastSize * gRimW * 0.5f);
+        rim.setStyle(Paint.Style.STROKE); rim.setStrokeWidth(rw); rim.setStrokeJoin(Paint.Join.ROUND); rim.setDither(true);
+        inner.setStyle(Paint.Style.STROKE); inner.setStrokeJoin(Paint.Join.ROUND); inner.setDither(true);
+        float br = rw * 1.6f;
+        if (innerBlur == null || Math.abs(br - innerBlurR) > 0.3f) { innerBlur = new android.graphics.BlurMaskFilter(br, android.graphics.BlurMaskFilter.Blur.NORMAL); innerBlurR = br; }
+        inner.setMaskFilter(innerBlur);
+        for (int i = 0; i < 4; i++) {
+            if ((mk >> i & 1) == 0) continue;
+            boolean red = i == 0 && gAccent;             // HyperOS: every digit the same glass
+            int al = red ? ar : a;
+            if (al <= 0) continue;
+            Shader sh = red ? sRed : sMain;
+            // v114: additive (PLUS), like the real glass: the wallpaper stays visible and keeps its colour
+            fill.setBlendMode(android.graphics.BlendMode.PLUS); rim.setBlendMode(android.graphics.BlendMode.PLUS);
+            fill.setShader(sh); fill.setAlpha(Math.round(al * gFill * 0.24f)); cv.drawPath(glyph[i], fill);
+            rim.setShader(sh); rim.setAlpha(Math.round(al * Math.min(1f, gRim * 0.185f))); cv.drawPath(glyph[i], rim);
+            fill.setBlendMode(null); rim.setBlendMode(null);
+        }
+        inner.setShader(null);
+        if (a > 0 && dotA > 0f && (mk & 16) != 0) {
+            fill.setShader(sMain); fill.setAlpha(Math.round(a * dotA * Math.max(gFill, 0.6f)));
+            float r = dot.width() * 0.5f; cv.drawRoundRect(dot, r, r, fill);
+        }
+        fill.setShader(null); rim.setShader(null);
+        if (matK > 0.004f && (a > 0 || ar > 0)) try { drawMat(cv, Math.round(a * gFill), Math.round(ar * gFill)); } catch (Throwable t) { matK = 0; }
     }
 
     /** v89: the digits' material: one SRC_OVER overlay per digit path (grain anchored to the clock, so it never swims). */
@@ -249,11 +408,12 @@ final class CosClock {
         matSh.setLocalMatrix(matM);
         matP.setShader(matSh);
         float k = Mat.amt(Mat.CLOCK) * Math.min(1f, matK);
-        if (ar > 0) { matP.setAlpha(Math.round(ar * k)); cv.drawPath(glyph[0], matP); }
+        int mk = mask;
+        if (ar > 0 && (mk & 1) != 0) { matP.setAlpha(Math.round(ar * k)); cv.drawPath(glyph[0], matP); }
         if (a > 0) {
             matP.setAlpha(Math.round(a * k));
-            for (int i = 1; i < 4; i++) cv.drawPath(glyph[i], matP);
-            if (dotA > 0f) { matP.setAlpha(Math.round(a * k * dotA)); float r = dot.width() * 0.5f; cv.drawRoundRect(dot, r, r, matP); }
+            for (int i = 1; i < 4; i++) if ((mk >> i & 1) != 0) cv.drawPath(glyph[i], matP);
+            if (dotA > 0f && (mk & 16) != 0) { matP.setAlpha(Math.round(a * k * dotA)); float r = dot.width() * 0.5f; cv.drawRoundRect(dot, r, r, matP); }
         }
         matP.setShader(null);
     }
@@ -294,6 +454,7 @@ final class CosClock {
         float small = -1f, from; long t0; boolean target, animating;
         // v45 wake stretch: 0 = AOD pose (short, thin), 1 = lock pose; measured on the reference (f42-f82)
         float wake = -1f, wFrom, wVel, wV; long wT0; boolean wTarget, wAnim;
+        volatile boolean awakeNow;
         // v47: doze transform pinning, sub-step height scale, GPU effects
         final Matrix follow = new Matrix();
         float ySc = 1f, yTop, pxRange;
@@ -406,8 +567,10 @@ final class CosClock {
 
     /** Advances the AOD<->lock stretch (springy, overshoots a little); out = {weight progress, height progress}. */
     static void wakeT(St s, float d, float[] out) {
-        boolean tg = d < 0.5f;
         long now = SystemClock.uptimeMillis();
+        // v118: back to the v80 trigger (doze amount only). v112e's "start when interactive" flipped the target every
+        // frame while the doze amount was still 1, so the clock twitched, then stretched again (a two-step stretch).
+        boolean tg = d < 0.5f;
         if (s.wake < 0f) { s.wake = tg ? 1f : 0f; s.wVel = 0f; s.wTarget = tg; s.wAnim = false; }
         if (tg != s.wTarget) {                                  // retarget from the current position and velocity
             if (s.wAnim) { spring(s, s.wTarget ? 1f : 0f, now, SP); s.wFrom = SP[0]; s.wVel = SP[1]; }
@@ -453,8 +616,11 @@ final class CosClock {
         {   // visible part of the view on screen, minus a small margin
             float l = Math.max(0f, -s.pos[0]) , r = Math.min(vw, dm.widthPixels - s.pos[0]);
             float m = 14 * dp;
-            fitL = l + m; fitW = Math.max(0f, r - l - 2 * m);
+            cc.fitL = l + m; cc.fitW = Math.max(0f, r - l - 2 * m);
         }
+        glassCut(Lucent.g("aodwp_cos_clock_glass_opsz", 6), Lucent.g("aodwp_cos_clock_glass_bold", 47), Lucent.g("aodwp_cos_clock_glass_digits", 1));
+        gAccent = Lucent.g("aodwp_cos_clock_glass_accent", 0) == 1; glassRead(Lucent.g("aodwp_cos_clock_style", 0), Lucent.g("aodwp_cos_clock_glass_fill", 40),
+            Lucent.g("aodwp_cos_clock_glass_rim", 55), Lucent.g("aodwp_cos_clock_glass_w", 50));
         int wL = Lucent.g("aodwp_cos_clock_wght", 560);
         int wA = Lucent.g("aodwp_cos_clock_aod_wght", wL);     // v46: same stroke width as the lock clock
         int hL = Lucent.g("aodwp_cos_clock_hght", H_LOCK);
@@ -481,10 +647,12 @@ final class CosClock {
             }
             s.hlT = now; s.hlMov = s.hlEff != tg; hLd = s.hlEff;
         }
-        float hf = lerp(lerp(lerp(hA, hLd, eh), hS, sm), Lucent.g("aodwp_cos_hclock_hght", 1), u);
+        float hf = lerp(lerp(lerp(hA, hLd, eh), hS, sm), Lucent.g("aodwp_cos_hclock_hght", HomeClock.H_HOME), u);
         int w = Math.max(1, Math.min(1000, Math.round(wf / 10f) * 10));
         int h = Math.max(1, Math.min(1000, Math.round(hf / 5f) * 5));
-        if (cc == s.draw) s.ySc = fallback ? 1f : em(Math.max(1f, Math.min(1000f, hf))) / em(h);   // sub-step: smooth bounce tail
+        // sub-step: smooth bounce tail. v112e: also past the font's HGHT 1000 - at Height 1000 (the Glass preset) the
+        // wake overshoot was clamped away and the stretch just stopped ("stiff").
+        if (cc == s.draw) s.ySc = fallback ? 1f : em(Math.max(1f, Math.min(1400f, hf))) / em(h);
         size = lerp(size, size * Lucent.g("aodwp_cos_hclock_scale", 90) / 100f, u);
         float topBig = Math.max(0f, Lucent.g("aodwp_cos_clock_top", 128) * dp - s.pos[1]);
         float topSmall = Lucent.g("aodwp_cos_clock_small_top", 4) * dp;
@@ -506,6 +674,8 @@ final class CosClock {
 
     // ---- v42 unlock stretch (driven from Hook.sendGoingAway) ----
     static volatile long unlockAt, goneAt;
+    /** v101: >= 0: unlockT() returns this (main thread, only while WallClock captures the unlock's two poses). */
+    static float uOverride = -1f;
     static boolean cutErr;
     /** v77: start (power press) of SystemUI's screen-off scene (Scene.java): the AOD clock plays its appear animation from here, while the display is still on. */
     static volatile long sceneAt;
@@ -535,12 +705,15 @@ final class CosClock {
         sceneAt = 0;
         if (Lucent.g("aodwp_cos_clock", 1) != 1) return;
         if (Lucent.g("aodwp_cos_hclock", 0) != 1) return;       // v46: no squash/thicken on unlock unless the home clock is on
+        if (WallClock.unlockArmed()) return;                    // v101: the wallpaper plays the morph; the view holds the lock pose
         unlockAt = SystemClock.uptimeMillis();
         final View v = lockView == null ? null : lockView.get();
         if (v != null) try { v.post(new Runnable() { public void run() { v.postInvalidateOnAnimation(); } }); } catch (Throwable t) { clog("cos unlock post: " + t); }
     }
     /** 0 = lock pose, 1 = home pose. Resets itself once the keyguard is long gone. */
     static float unlockT() {
+        float uo = uOverride;
+        if (uo >= 0f) return uo;
         long at = unlockAt;
         if (at == 0) return 0f;
         long dt = SystemClock.uptimeMillis() - at;
@@ -575,13 +748,17 @@ final class CosClock {
 
     /** NTClockView.onDraw replacement body (inside the depth-mask layer when that is on). */
     static volatile float pinRaw; static boolean pinAwake;
+    private static final Matrix LM = new Matrix();
     static void drawLock(View v, Canvas cv, int[] dg, float d) {
         St s = st(v);
         pinRaw = d;
-        if (lockView == null || lockView.get() != v) lockView = new java.lang.ref.WeakReference<>(v);
+        if (lockView == null || lockView.get() != v) { lockView = new java.lang.ref.WeakReference<>(v);
+            try { WallClock.register(v.getContext()); } catch (Throwable ignored) {} }   // v109: launcher clock reports
         // v48: first draw after the keyguard was dismissed (e.g. locking from home): show the AOD clock directly in its
         // final pose/place - no lock->AOD shrink, no glow, no keyguard slide - until the screen is woken.
         boolean awake = Clock.interactive(v);
+        s.awakeNow = awake;
+        try { Probe.viewDraw(awake); } catch (Throwable ignored) {}
         long ga = goneAt;
         if (!awake && ga > s.goneSeen && SystemClock.uptimeMillis() - ga > 400) {   // dozing again since the last unlock
             s.goneSeen = ga;
@@ -608,8 +785,9 @@ final class CosClock {
         pose(s.draw, v, dg, d, sm, s);
         float alpha = lerp(Lucent.g("aodwp_cos_clock_alpha", 255) / 255f, Lucent.g("aodwp_cos_clock_aod_alpha", 220) / 255f, d);
         float u = unlockT();
-        float aMain = lerp(alpha, Lucent.g("aodwp_cos_hclock_alpha", 150) / 255f, u);
-        float aRed = lerp(alpha, Lucent.g("aodwp_cos_hclock_red_alpha", 215) / 255f, u);
+        int la = Lucent.g("aodwp_cos_clock_alpha", 255);
+        float aMain = lerp(alpha, Lucent.g("aodwp_cos_hclock_alpha", la) / 255f, u);
+        float aRed = lerp(alpha, Lucent.g("aodwp_cos_hclock_red_alpha", la) / 255f, u);
         float grow = 1f, growY = 1f;                               // v71: AOD clock grows in from slightly larger (lock implode)
         final float wv = WallClock.viewMul();                 // v81: the wallpaper draws the clock until the AOD is up
         if (WallClock.busy()) s.fadeAt = 0;
@@ -669,7 +847,9 @@ final class CosClock {
             if (Math.abs(s.ySc - 1f) > 0.0005f) cv.scale(1f, s.ySc, 0f, s.yTop);
             s.draw.matK = 1f - Math.max(0f, Math.min(1f, d));   // v89: material fades out towards the AOD
             if (s.draw.matK > 0f && Mat.id(Mat.CLOCK) != 0) Mat.watch(v);
-            if (!ClockFx.draw(v, cv, s, aMain, aRed, d, s.pxRange)) s.draw.draw(cv, aMain, aRed);
+            cv.getMatrix(LM);                                     // v105: the stage draws this frame in the wallpaper
+            boolean staged = Stage.publish(v, s, s.draw, aMain, aRed, d, LM, awake, layer >= 0 ? dep : 0f);
+            if (!staged && !ClockFx.draw(v, cv, s, aMain, aRed, d, s.pxRange)) s.draw.draw(cv, aMain, aRed);
         } finally { cv.restoreToCount(save); }
         if (layer >= 0) { try { DepthClock.cut(v, cv, dep); } catch (Throwable t) { if (!cutErr) { cutErr = true; clog("depth cut: " + t); } } cv.restoreToCount(layer); }
         if (s.animating || s.wAnim || s.fxActive || s.fadeAt != 0 || s.hlMov || WallClock.busy() || (unlockAt != 0 && u < 1f)) {

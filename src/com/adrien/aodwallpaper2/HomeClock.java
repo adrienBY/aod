@@ -23,7 +23,7 @@ import de.robv.android.xposed.XposedHelpers;
  * On unlock (Home.ACTION_IN) the digits morph from the lock clock pose (tall) to the home pose, like the reference.
  */
 final class HomeClock {
-    static final int H_HOME = 1;               // measured on the reference (home digits ~0.3x the lock height)
+    static final int H_HOME = 140;             // v104: a bit taller than the reference's 1 (user)
     static final int W_HOME = 700;             // home digits are bolder (reference f155 vs f057)
     static Layer layer;
 
@@ -37,7 +37,17 @@ final class HomeClock {
             });
             XposedHelpers.findAndHookMethod(L, "onResume", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    try { Layer l = layer; if (l != null && l.a == p.thisObject) l.resumed(); } catch (Throwable t) { Hook.log("hclock resume: " + t); }
+                    try {
+                        Layer l = layer;
+                        if (l != null && l.a == p.thisObject) l.resumed();
+                        // v102: switched on while the launcher was running -> create it now (was only done in onCreate)
+                        else if (g((Activity) p.thisObject, "aodwp_cos_hclock", 0) == 1) attach((Activity) p.thisObject);
+                    } catch (Throwable t) { Hook.log("hclock resume: " + t); }
+                }
+            });
+            XposedHelpers.findAndHookMethod(L, "onPause", new XC_MethodHook() {      // v109: an app or recents on top
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    try { Layer l = layer; if (l != null && l.a == p.thisObject) l.report(false); } catch (Throwable t) { }
                 }
             });
             XposedHelpers.findAndHookMethod(L, "onDestroy", new XC_MethodHook() {
@@ -99,6 +109,9 @@ final class HomeClock {
         final CosClock clock = new CosClock();
         final float[] base = new float[2];
         float morph = 1f, stateA = 1f, lastAlpha = -1f, lastTx = Float.NaN, lastTy = Float.NaN;
+        // v101: the wallpaper (SystemUI WallClock) plays the unlock morph; this copy waits parked at alpha 0 in the home
+        // pose and rises on the shared uptime clock for a constant-coverage crossfade (handAt)
+        float handMul = 1f; boolean parked, visLogged = true, visNow; ValueAnimator handAnim; long parkedAt, handSetAt;
         boolean shown = true, on = true, errLogged;
         long minute = -1, outAt;
         ValueAnimator anim, fade;
@@ -137,6 +150,9 @@ final class HomeClock {
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
             on = g(c, "aodwp_cos_hclock", 0) == 1;
             sW = g(c, "aodwp_cos_clock_wght", 560);
+            CosClock.glassCut(g(c, "aodwp_cos_clock_glass_opsz", 6), g(c, "aodwp_cos_clock_glass_bold", 47), g(c, "aodwp_cos_clock_glass_digits", 1));
+            CosClock.gAccent = g(c, "aodwp_cos_clock_glass_accent", 0) == 1; CosClock.glassRead(g(c, "aodwp_cos_clock_style", 0), g(c, "aodwp_cos_clock_glass_fill", 40),
+                g(c, "aodwp_cos_clock_glass_rim", 55), g(c, "aodwp_cos_clock_glass_w", 50));
             sWHome = g(c, "aodwp_cos_hclock_wght", W_HOME);
             sHLock = g(c, "aodwp_cos_clock_hght", CosClock.H_BIG);
             sHHome = g(c, "aodwp_cos_hclock_hght", H_HOME);
@@ -154,8 +170,9 @@ final class HomeClock {
             sBot = dg2[1];
             sRed = Tone.accent(c);
             sAlphaLock = g(c, "aodwp_cos_clock_alpha", 255) / 255f;
-            sAlphaHome = g(c, "aodwp_cos_hclock_alpha", 150) / 255f;
-            sAlphaRedHome = g(c, "aodwp_cos_hclock_red_alpha", 215) / 255f;
+            int la = g(c, "aodwp_cos_clock_alpha", 255);                      // v104: same opacity as the lock clock
+            sAlphaHome = g(c, "aodwp_cos_hclock_alpha", la) / 255f;
+            sAlphaRedHome = g(c, "aodwp_cos_hclock_red_alpha", la) / 255f;
             setVisibility(on ? VISIBLE : GONE);
         }
 
@@ -172,12 +189,40 @@ final class HomeClock {
             homeRx = new BroadcastReceiver() {      // sent by SystemUI (class Sys / FpDrop) on lock / unlock
                 @Override public void onReceive(Context c, Intent i) {
                     try {
-                        if (Home.ACTION_OUT.equals(i.getAction())) { outAt = android.os.SystemClock.uptimeMillis(); refresh(true); morphTo(0f, 380, 0); }
-                        else { refresh(true); morphTo(1f, sMorphMs, g(a, "aodwp_cos_hclock_delay", 0)); }
+                        String act = i.getAction();
+                        boolean wp = g(a, "aodwp_wclock_unlock", 1) == 1;
+                        if (WallClockHand.ACTION.equals(act)) { if (i.getBooleanExtra("ask", false)) { report(vis()); return; } onHand(i.getLongExtra("at", 0L)); return; }
+                        if (Home.ACTION_OUT.equals(act)) {
+                            outAt = android.os.SystemClock.uptimeMillis(); refresh(true);
+                            if (wp && g(a, "aodwp_wclock_lockmorph", 1) == 1) {   // v109d: also mid hand-off (the wallpaper morphs from its own copy)   // v109: the wallpaper grows it into the AOD clock
+                                long at = i.getLongExtra("at", 0L), now = android.os.SystemClock.uptimeMillis();
+                                long d = at > 0 && now - at < 1000 ? Math.max(0L, at + g(a, "aodwp_wclock_lockmorph_hide", 70) - now) : 50L;
+                                parked = true; parkedAt = now;
+                                postDelayed(new Runnable() { public void run() { if (parked) parkNow(); } }, d);
+                                Hook.log("hclock: lock morph, hiding in " + d + " ms");
+                            } else if (wp) park(150);                // v101: fades out with the home, no morph into the lock pose
+                            else morphTo(0f, 380, 0);
+                        } else {
+                            refresh(true);
+                            if (i.getBooleanExtra("wpu", false)) {   // the wallpaper owns this unlock
+                                if (android.os.SystemClock.uptimeMillis() - handSetAt > 2000) parkNow();   // (hand-off not already scheduled)
+                                if (anim != null) { anim.cancel(); anim = null; }
+                                if (morph != 1f) { morph = 1f; if (rebuild()) invalidate(); }
+                                reply();
+                                final long pa = parkedAt;
+                                postDelayed(new Runnable() { public void run() {
+                                    if (parked && parkedAt == pa && (handAnim == null || !handAnim.isStarted())) { Hook.log("hclock: no hand-off -> fade in"); unpark(220); }
+                                }}, 1800);
+                            } else if (wp) {                         // unlock the wallpaper does not animate: just come back
+                                if (anim != null) { anim.cancel(); anim = null; }
+                                if (morph != 1f) { morph = 1f; if (rebuild()) invalidate(); }
+                                unpark(220);
+                            } else morphTo(1f, sMorphMs, g(a, "aodwp_cos_hclock_delay", 0));
+                        }
                     } catch (Throwable t) { Hook.log("hclock home: " + t); }
                 }
             };
-            IntentFilter hf = new IntentFilter(Home.ACTION_OUT); hf.addAction(Home.ACTION_IN);
+            IntentFilter hf = new IntentFilter(Home.ACTION_OUT); hf.addAction(Home.ACTION_IN); hf.addAction(WallClockHand.ACTION);
             a.registerReceiver(homeRx, hf, Context.RECEIVER_EXPORTED);
         }
 
@@ -187,15 +232,93 @@ final class HomeClock {
             timeRx = homeRx = null;
             if (anim != null) anim.cancel();
             if (fade != null) fade.cancel();
+            if (handAnim != null) handAnim.cancel();
             try { ViewGroup p = (ViewGroup) getParent(); if (p != null) p.removeView(this); } catch (Throwable t) { }
         }
 
         /** Launcher resumed: if no unlock broadcast arrives soon, settle at the home pose. */
+        /** v110: the clock is on screen for the user: shown, opaque, its page, and no keyguard over the launcher. */
+        boolean vis() { return on && lastAlpha > 0.5f && Math.abs(lastTx) < 2f && isShown() && !kgLocked(); }
+        boolean kgLocked() {
+            try { return ((android.app.KeyguardManager) a.getSystemService(Context.KEYGUARD_SERVICE)).isKeyguardLocked(); }
+            catch (Throwable t) { return false; }
+        }
         void resumed() {
             refresh(true);
+            postDelayed(new Runnable() { public void run() { report(vis()); } }, 80);   // v110: always tell (state is per process)
             postDelayed(new Runnable() { public void run() {
                 if (morph < 1f && (anim == null || !anim.isRunning())) morphTo(1f, sMorphMs, 0);
+                if (parked && (handAnim == null || !handAnim.isStarted()) && android.os.SystemClock.uptimeMillis() - parkedAt > 1500) unpark(220);
             }}, 700);
+        }
+
+        // ---- v101 parking / hand-off
+        void parkNow() {
+            if (handAnim != null) { handAnim.cancel(); handAnim = null; }
+            parked = true; parkedAt = android.os.SystemClock.uptimeMillis(); handMul = 0f;
+            applyAlphaNow();
+        }
+        void park(int ms) { Hook.log("hclock: park (lock)"); parked = true; parkedAt = android.os.SystemClock.uptimeMillis(); animHand(0f, ms, 0, false); }
+        void unpark(int ms) { Hook.log("hclock: unpark from hand=" + handMul); animHand(1f, ms, 0, true); }
+        /** SystemUI's hand-off time (uptime ms, same clock in every process); 0 = the wallpaper is not animating. */
+        void onHand(long at) {
+            if (at == 0L) { if (parked) unpark(150); return; }
+            long d = Math.max(0L, at - android.os.SystemClock.uptimeMillis());
+            if (handMul != 0f) parkNow();
+            handSetAt = android.os.SystemClock.uptimeMillis();
+            animHand(1f, Math.max(1, g(a, "aodwp_wclock_unlock_hand_ms", 150)), d, true);
+            Hook.log("hclock: hand-off in " + d + " ms");
+        }
+        void animHand(final float target, int ms, long delay, final boolean done) {
+            if (handAnim != null) { handAnim.cancel(); handAnim = null; }
+            if (handMul == target && delay == 0) { if (done) parked = false; return; }
+            ValueAnimator va = ValueAnimator.ofFloat(handMul, target);
+            va.setDuration(Math.max(1, ms)); va.setStartDelay(delay);
+            va.setInterpolator(new android.view.animation.LinearInterpolator());   // the wallpaper's share assumes x linear in time
+            va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override public void onAnimationUpdate(ValueAnimator x) { handMul = (Float) x.getAnimatedValue(); applyAlphaNow(); }
+            });
+            va.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationStart(android.animation.Animator x) {
+                    if (done && delay > 0) { int[] l = new int[2]; getLocationOnScreen(l);
+                        Hook.log("hclock: hand-off start, clock on screen " + Math.round(l[0] + clock.bounds.left + getTranslationX()) + ","
+                            + Math.round(l[1] + clock.bounds.top + getTranslationY()) + " " + Math.round(clock.bounds.width()) + "x" + Math.round(clock.bounds.height())); }
+                }
+                @Override public void onAnimationEnd(android.animation.Animator x) { if (done && handMul >= 1f) parked = false; }
+            });
+            handAnim = va; va.start();
+        }
+        void applyAlphaNow() {
+            try { applyAlpha(Math.min(sPage, Math.max(0, ws.getChildCount() - 1))); } catch (Throwable t) { }
+        }
+        /** v109: SystemUI keeps the last report (the lock morph only starts from a clock that is on screen). */
+        void report(boolean vis) {
+            visNow = vis;
+            try {
+                a.sendBroadcast(new Intent(WallClockHand.STATE).setPackage("com.android.systemui").putExtra("kind", "state")
+                    .putExtra("vis", vis).addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
+            } catch (Throwable t) { Hook.log("hclock report: " + t); }
+        }
+        /** Answer HOME_IN: is the clock on screen right now (page, launcher state), and its page offset. */
+        void reply() {
+            boolean vis = false; float tx = 0f, ty = 0f;
+            try {
+                if (on && isAttachedToWindow() && ws.getVisibility() == VISIBLE && normalState() && ws.getChildCount() > 0) {
+                    int page = Math.min(sPage, ws.getChildCount() - 1);
+                    View pv0 = ws.getChildAt(page);
+                    float sc;
+                    if (mScrollFor != null) { pageArg[0] = page; sc = (Integer) mScrollFor.invoke(ws, pageArg); }
+                    else sc = (pv0 == null ? 0 : pv0.getLeft()) - ws.getPaddingLeft();
+                    tx = sc - ws.getScrollX() + ws.getTranslationX();
+                    ty = ws.getTranslationY();
+                    vis = Math.abs(tx) < 2f && Math.abs(ty) < 2f;
+                }
+            } catch (Throwable t) { Hook.log("hclock reply: " + t); }
+            try {
+                a.sendBroadcast(new Intent(WallClockHand.STATE).setPackage("com.android.systemui")
+                    .putExtra("vis", vis).putExtra("tx", tx).putExtra("ty", ty).addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
+            } catch (Throwable t) { Hook.log("hclock reply send: " + t); }
+            Hook.log("hclock: parked for the wallpaper unlock, on screen=" + vis + " tx=" + tx + " ty=" + ty);
         }
 
         void refresh(boolean settings) {
@@ -227,6 +350,7 @@ final class HomeClock {
             float size = Math.min(dm.widthPixels, dm.heightPixels) * sSize * CosClock.lerp(1f, sScaleHome, morph);
             int h = Math.max(1, Math.min(1000, Math.round(CosClock.lerp(sHLock, sHHome, morph) / 5f) * 5));
             int w = Math.max(1, Math.min(1000, Math.round(CosClock.lerp(sW, sWHome, morph) / 10f) * 10));
+            clock.matK = Mat.id(Mat.CLOCK) != 0 ? 1f : 0f;     // v104: the lock clock's material too
             boolean ch = clock.build(a, CosClock.digits(a), w, h, size, morph,
                 dm.widthPixels / 2f + sDx - base[0], 0.5f, sTopPx - base[1], sTrack / 1000f, sTop, sBot, sRed);
             if (ch && clock.bottom() > getHeight()) {       // taller than planned (settings changed): grow the layer
@@ -243,7 +367,9 @@ final class HomeClock {
 
         @Override protected void onDraw(Canvas cv) {
             if (!on) return;
-            try { clock.draw(cv, CosClock.lerp(sAlphaLock, sAlphaHome, morph), CosClock.lerp(sAlphaLock, sAlphaRedHome, morph)); }
+            try {
+                if (clock.matK > 0f) Mat.watch(this);      // v104: redraw once the material bitmap is generated
+                clock.draw(cv, CosClock.lerp(sAlphaLock, sAlphaHome, morph), CosClock.lerp(sAlphaLock, sAlphaRedHome, morph)); }
             catch (Throwable t) { if (!errLogged) { errLogged = true; Hook.log("hclock draw: " + t); } }
         }
 
@@ -277,6 +403,8 @@ final class HomeClock {
                 if (ty != lastTy) { lastTy = ty; setTranslationY(ty); }
                 boolean show = ws.getVisibility() == VISIBLE && normalState();
                 if (show != shown) { shown = show; fadeTo(show ? 1f : 0f); }
+                boolean vn = on && show && Math.abs(tx) < 2f && Math.abs(ty) < 2f && handMul > 0.5f && !kgLocked();   // v109: tell SystemUI
+                if (vn != visNow) report(vn);
                 applyAlpha(page);
             } catch (Throwable t) { if (!errLogged) { errLogged = true; Hook.log("hclock frame: " + t); } }
             return true;
@@ -292,8 +420,16 @@ final class HomeClock {
                 try { sw = mShortcuts != null ? mShortcuts.invoke(pv, NOARGS) : null; } catch (Throwable t) { }
                 if (sw instanceof View) content *= ((View) sw).getAlpha();
             }
-            float al = Math.max(0f, Math.min(1f, stateA * content));
+            float al = Math.max(0f, Math.min(1f, stateA * content * handMul));
+            if ((al > 0.02f) != visLogged) { visLogged = al > 0.02f;      // v103: why it is (not) visible
+                Hook.log("hclock: " + (visLogged ? "visible" : "hidden") + " alpha=" + al + " state=" + stateA + " content=" + content
+                    + " hand=" + handMul + " parked=" + parked + " shown=" + isShown() + " on=" + on + " page=" + page + " tx=" + lastTx
+                    + " clock " + clock.bounds.toShortString() + " h=" + getHeight()); }
             if (al != lastAlpha) { lastAlpha = al; setAlpha(al); }
+            // v109c: also report from here: after the unlock hand-off nothing redraws the static clock, so the per-frame
+            // check never saw it come back and the next lock found "not on screen"
+            boolean vn = vis();
+            if (vn != visNow) report(vn);
         }
 
         void fadeTo(float target) {
@@ -325,4 +461,10 @@ final class HomeClock {
             } catch (Throwable t) { return true; }
         }
     }
+}
+
+/** v101: intent actions shared by SystemUI (WallClock) and the launcher (HomeClock); no Xposed classes here. */
+final class WallClockHand {
+    static final String ACTION = "fr.adrien.aodwp.HCLOCK_HAND", STATE = "fr.adrien.aodwp.HCLOCK_STATE";
+    private WallClockHand() {}
 }

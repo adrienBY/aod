@@ -171,6 +171,7 @@ final class ShadeDim {
 
     /** Doze machine reached the AOD: Nothing's own AOD dim fades in now (~130 ms) -> fade ours out in step. */
     static void onDoze(String st) {
+        try { Probe.doze(st); } catch (Throwable ignored) {}
         try { Curtain.onDoze(st); } catch (Throwable t) { Hook.log("curtain doze: " + t); }
         if (!"DOZE_AOD".equals(st)) return;
         try { WallClock.onDoze(); } catch (Throwable t) { Hook.log("wclock doze: " + t); }

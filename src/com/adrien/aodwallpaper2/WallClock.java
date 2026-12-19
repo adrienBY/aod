@@ -79,7 +79,8 @@ final class WallClock {
                 float sm = s.small < 0f ? (CosClock.normal(v) ? 0f : 1f) : s.small;
                 Matrix m = new Matrix();
                 synchronized (LOCK) {
-                    CosClock.pose(REC, v, CosClock.digits(v.getContext()), 1f, sm, s);
+                    try { CosClock.uOverride = 0f; CosClock.pose(REC, v, CosClock.digits(v.getContext()), 1f, sm, s); }
+                    finally { CosClock.uOverride = -1f; }   // v110: else, after an unlock from AOD, the AOD clock had the home pose
                     if (s.hasFollow && Lucent.g("aodwp_cos_clock_pin", 1) == 1) {
                         m.set(s.follow); m.preTranslate(s.pos[0], s.pos[1]);   // pose() just set pos to the lock-screen geometry
                     } else CosClock.screenMatrix(v, m);
@@ -99,6 +100,7 @@ final class WallClock {
                         android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics(); screenW = dm.widthPixels; screenH = dm.heightPixels;
                     }
                     t0 = at; handAt = 0; handDone = 0; phase = 1;
+                    lockMorph(v, m);
                 }
                 Hook.log("wclock: captured AOD clock " + REC.bounds.toShortString() + " pos now " + s.pos[0] + "," + s.pos[1] + " aod " + (CosClock.aodKnown ? CosClock.aodPos[0] + "," + CosClock.aodPos[1] : "unknown") + " follow=" + s.hasFollow + " screen " + screenW + "x" + screenH);
                 v.invalidate();
@@ -106,10 +108,105 @@ final class WallClock {
         } });
     }
 
+    // ---------------------------------------------------------------- v109: home -> AOD = the unlock morph reversed
+    // At the power press the launcher's home clock is copied into the wallpaper (same pose: HomeClock's own formula,
+    // converted into the AOD clock's frame), the launcher hides its clock ~70 ms after the press (same press time in
+    // both processes), and from +90 ms the copy springs into the AOD clock on the unlock spring.
+    static volatile boolean hcVis; static volatile long hcVisAt;
+    private static boolean lmOn;
+    private static final float[] LM0 = new float[11], LA = new float[11];
+    private static float lmA, lmMat, lmEnd = 0.9f, lmStretchH, lmStretchS; private static int lmDelay;
+    static final Spr LSA = new Spr(), LSB = new Spr();      // v110: hours + dot / minutes (softer, later)
+    private static final CosClock MC = new CosClock(), MC2 = new CosClock();
+    private static void lockMorph(View v, Matrix m) {     // caller holds LOCK, REC is the AOD pose
+        lmOn = false;
+        if (Lucent.g("aodwp_wclock_lockmorph", 1) != 1 || Lucent.g("aodwp_cos_hclock", 0) != 1) return;
+        boolean fromU = SystemClock.uptimeMillis() - ulpFrom < 400; ulpFrom = 0;
+        boolean kg = kgGone; kgGone = false;              // v110: the press from the lock screen never morphs
+        if (!kg) { Hook.log("wclock lock morph: pressed on the lock screen"); return; }
+        if (!hcVis && !fromU) { Hook.log("wclock lock morph: home clock not on screen"); return; }
+        float[] mv = new float[9]; m.getValues(mv);
+        if (Math.abs(mv[1]) > 1e-3f || Math.abs(mv[3]) > 1e-3f || mv[0] < 0.5f || mv[4] < 0.5f) { Hook.log("wclock lock morph: transformed clock"); return; }
+        android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
+        float dp = dm.density;
+        float size = Math.min(dm.widthPixels, dm.heightPixels) * Lucent.g("aodwp_cos_clock_size", CosClock.SIZE_PERMILLE) / 1000f
+            * Lucent.g("aodwp_cos_hclock_scale", 90) / 100f;
+        int eff = Lucent.g("aodwp_cos_clock_eff", Integer.MIN_VALUE);       // exactly HomeClock.readSettings
+        float topS = (eff != Integer.MIN_VALUE ? eff : Math.round(Lucent.g("aodwp_cos_clock_top", 128) * dp)) + Math.round(Lucent.g("aodwp_cos_hclock_dy", 0) * dp);
+        float ancS = dm.widthPixels / 2f + Math.round(Lucent.g("aodwp_cos_clock_dx", 0) * dp);
+        float sx = mv[0], sy = mv[4], tx = mv[2], ty = mv[5];
+        REC.inputs(LA);
+        LM0[0] = Lucent.g("aodwp_cos_hclock_wght", HomeClock.W_HOME); LM0[1] = Lucent.g("aodwp_cos_hclock_hght", HomeClock.H_HOME);
+        LM0[2] = size / sy; LM0[3] = 1f; LM0[4] = (ancS - tx) / sx; LM0[5] = 0.5f; LM0[6] = (topS - ty) / sy;
+        LM0[7] = LA[7]; LM0[8] = sy / sx; LM0[9] = 0f; LM0[10] = 0f;
+        lmA = Lucent.g("aodwp_cos_hclock_alpha", Lucent.g("aodwp_cos_clock_alpha", 255)) / 255f;
+        lmMat = Mat.id(Mat.CLOCK) != 0 ? 1f : 0f;
+        if (fromU) synchronized (ULP) {                  // v109d: locked during the unlock: start from what was on screen
+            LM0[0] = ULP[0]; LM0[1] = ULP[1]; LM0[2] = ULP[2] / sy; LM0[3] = ULP[3]; LM0[4] = (ULP[4] - tx) / sx; LM0[5] = ULP[5];
+            LM0[6] = (ULP[6] - ty) / sy; LM0[7] = ULP[7]; LM0[8] = ULP[8] * sy / sx; LM0[9] = ULP[9]; LM0[10] = ULP[10];
+            lmA = ulpA; lmMat = ulpMat;
+            Hook.log("wclock lock morph: from the unlock in flight");
+        }
+        lmDelay = Math.max(0, Lucent.g("aodwp_wclock_lockmorph_delay", 90));
+        float k = Math.max(30, Lucent.g("aodwp_wclock_lockmorph_k", 110)), z = Math.max(0.2f, Math.min(1f, Lucent.g("aodwp_wclock_lockmorph_z", 62) / 100f));
+        float v0 = Lucent.g("aodwp_wclock_lockmorph_v0", 2);
+        LSA.set(k, z, v0, 0f);
+        LSB.set(k * 269f / 308f, Math.min(1f, z * 0.744f / 0.85f), v0, Lucent.g("aodwp_wclock_min_delay", 47) / 1000f);
+        lmStretchH = Lucent.g("aodwp_wclock_lockmorph_hstretch", 160);       // extra HGHT at full speed
+        lmStretchS = Lucent.g("aodwp_wclock_lockmorph_sstretch", 6) / 100f;   // extra scale at full speed
+        lmEnd = Math.max(LSA.delay + LSA.end, LSB.delay + LSB.end);
+        lmOn = true;
+        warmMorph();
+        Hook.log("wclock lock morph: home w" + (int) LM0[0] + " h" + (int) LM0[1] + " size " + Math.round(size) + " at " + Math.round(ancS) + "," + Math.round(topS)
+            + " -> AOD w" + (int) LA[0] + " h" + (int) LA[1] + " size " + Math.round(LA[2] * sy));
+    }
+    /** Draws the lock morph (caller holds LOCK, canvas in the AOD clock's frame). False once it reached the AOD pose. */
+    private static boolean drawLockMorph(Canvas c, long now, float wm) {
+        float t = (now - t0 - lmDelay) / 1000f;
+        if (t >= lmEnd) return false;
+        android.content.Context cx = cxt();
+        int[] dg = LMDG; REC.digitsOf(dg);
+        float uh = LSA.at(t), um = LSB.at(t), vh = LSA.vel(t), vm = LSB.vel(t);
+        float uhc = Math.max(0f, Math.min(1f, uh)), umc = Math.max(0f, Math.min(1f, um));
+        int cT = REC.colTop(), cB = REC.colBot(), cR = REC.colRed();
+        float hh = lay(MC, cx, dg, LM0, LA, uh, 0f, 0f, lmStretchH * vh, cT, cB, cR);
+        float hm = lay(MC2, cx, dg, LM0, LA, um, 0f, 0f, lmStretchH * vm, cT, cB, cR);
+        MC.matK = lmMat * (1f - uhc); MC2.matK = lmMat * (1f - umc);
+        float S = lmStretchS;
+        drawGroup(c, MC, HOURS, hh, CosClock.lerp(LM0[6], LA[6], uh), 1f - 0.45f * S * vh, 1f + S * vh, CosClock.lerp(LM0[4], LA[4], uh),
+            CosClock.lerp(lmA, aMain, uhc) * wm, CosClock.lerp(lmA, aRed, uhc) * wm, null, null);
+        float amm = CosClock.lerp(lmA, aMain, umc) * wm;
+        drawGroup(c, MC2, MINUTES, hm, CosClock.lerp(LM0[6], LA[6], um), 1f - 0.45f * S * vm, 1f + S * vm, CosClock.lerp(LM0[4], LA[4], um),
+            amm, amm, null, null);
+        return true;
+    }
+    private static final int[] LMDG = new int[4];
+    /** Creates the variation Paints of this morph's path off the wallpaper thread (cache hits after the first lock). */
+    private static void warmMorph() {
+        final android.content.Context c = cxt(); if (c == null) return;
+        final float w0 = LM0[0], w1 = LA[0], h0 = LM0[1], h1 = LA[1], sh = lmStretchH;
+        new Thread(new Runnable() { public void run() {
+            int n = 0; long st = SystemClock.uptimeMillis();
+            for (Spr sp : new Spr[]{LSA, LSB})
+                for (float t = 0f; t <= sp.delay + sp.end; t += 1f / 120f) {
+                    float u = sp.at(t);
+                    int w = qw(CosClock.lerp(w0, w1, u)), h = qh(Math.max(1f, Math.min(1000f, CosClock.lerp(h0, h1, u) + sh * sp.vel(t))));
+                    if (CosClock.hasPaint(w, h)) continue;
+                    CosClock.warm(c, w, h); n++;
+                }
+            if (n > 0) Hook.log("wclock lock morph: warmed " + n + " paints in " + (SystemClock.uptimeMillis() - st) + " ms");
+        } }, "aodwp-lmwarm").start();
+    }
+    private static android.content.Context cxt() {
+        try { View v = CosClock.lockView != null ? CosClock.lockView.get() : null; if (v != null) return v.getContext(); } catch (Throwable ignored) {}
+        return uCtx;
+    }
+
     /** DOZE_AOD reached: hand the clock to the view a moment later. */
     static void onDoze() {
         if (phase != 1) return;
         long d = Math.max(0, Lucent.g("aodwp_wclock_hand_delay", 0));
+        if (lmOn) d = Math.max(d, t0 + lmDelay + (long) (lmEnd * 1000f) - SystemClock.uptimeMillis());   // v109: let the morph land
         handAt = SystemClock.uptimeMillis() + d;
         Hook.log("wclock: DOZE_AOD -> handover in " + d + " ms");
         kick(d);
@@ -163,8 +260,10 @@ final class WallClock {
         float x = x();
         if (x >= 1f) return;
         long now = SystemClock.uptimeMillis();
+        long fmv = frameMs;
+        if (lmOn && fmv != 0 && Math.abs(now - fmv) < 40) now = fmv;   // vsync time for the spring
         float el = now - t0 - Lucent.g("aodwp_wclock_delay", 150);
-        if (el <= 0f) return;
+        if (el <= 0f && !lmOn) return;
         float ta = el / Math.max(60, Lucent.g("aodwp_clock_fade_ms", 280));
         float e = 1f - Math.min(1f, ta), fa = 1f - e * e * e;
         int k = Lucent.g("aodwp_clock_bounce_k", 150), z = Lucent.g("aodwp_clock_bounce_z", 40);
@@ -172,6 +271,7 @@ final class WallClock {
         float b = bounce.getInterpolation(Math.min(1f, el / Math.max(1, Lucent.g("aodwp_cos_clock_fadein_ms", 700))));
         float sx0 = Lucent.g("aodwp_clock_sx", 80) / 100f, sy0 = Lucent.g("aodwp_clock_sy", 126) / 100f;
         float gx = sx0 + (1f - sx0) * b, gy = sy0 + (1f - sy0) * b;
+        if (lmOn) { fa = 1f; gx = 1f; gy = 1f; }          // v109: the morph replaces the fade-in and the stretch
         // constant-coverage crossfade: 1-(1-xC)(1-wC) = C
         float wm = 1f;
         if (x > 0f) { float C = aMain; wm = Math.max(0f, (1f - (1f - C) / (1f - x * C)) / C); }
@@ -196,6 +296,7 @@ final class WallClock {
             if (ws > 0.5f && ws != 1f) c.scale(1f / ws, 1f / ws, W / 2f, Hh / 2f);
             synchronized (LOCK) {
                 c.concat(TO_SCREEN);
+                if (lmOn) { int ls = c.save(); boolean drew = drawLockMorph(c, now, wm); c.restoreToCount(ls); if (drew) return; }
                 c.scale(gx, gy, cx, cy);
                 if (!drawLit(c, fa * wm)) REC.draw(c, aMain * fa * wm, aRed * fa * wm);
             }
@@ -373,6 +474,10 @@ final class WallClock {
             XposedBridge.hookAllMethods(k, "getAlpha", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     try {
+                        Object r = p.getResult();                  // v105: the stage draws this dim in the wallpaper, under its clock
+                        if (r instanceof Float && Stage.foldBehind((Float) r)) { p.setResult(0f); return; }
+                    } catch (Throwable ignored) {}
+                    try {
                         if (Lucent.g("aodwp_wclock_behind", 1) != 1 || !WallDim.handles()) return;
                         boolean woke = slept && CosClock.pinAwake;
                         if ((session || locking) && !woke) p.setResult(0f);
@@ -406,5 +511,501 @@ final class WallClock {
             });
             Hook.log("wclock scrim hook ok");
         } catch (Throwable t) { Hook.log("wclock scrim hook: " + t); }
+    }
+
+    // ================================================================ v101: unlock, the super-wallpaper way
+    // Nothing's keyguard (and its clock) disappears in one frame and the launcher window fades in and blurs for ~300 ms,
+    // so neither can show the clock morphing. Like a super wallpaper (CMD_GOING_AWAY), the wallpaper owns it:
+    //  arm  (unlock decided, main thread): lay out the lock pose and the home pose with the real pose() code, warm the
+    //        ~70 variation Paints the spring will visit, draw the lock pose under the keyguard (hidden by the opaque view);
+    //  go   (Shell starts the going-away transition = the keyguard vanishes): spring lock -> home, measured on the
+    //        OPPO reference (k=308, zeta=0.85, v0=8.1/s), driven by the vsync time;
+    //  hand (t0 + 650 ms, everything settled, the launcher's unlock blur long gone): constant-coverage crossfade to the
+    //        launcher's home clock (HomeClock), which was parked at alpha 0 in the same pose.
+    // Anything unusual (dozing, animating, depth/scene light, lock-only wallpaper, rotation...) -> v97 behaviour.
+    static final String ACTION_HAND = WallClockHand.ACTION, ACTION_STATE = WallClockHand.STATE;
+    static final float SV = 8.1f, S_END = 0.6f;
+    // v108: k=308 as measured; damping 0.70 (user: "a lil bouncier" than the reference's 0.85): ~5 % overshoot
+    static float SK = 308f, SZ = 0.70f;
+    /** v110: two springs as in the OPPO clip - the digits' (hours + dot) and the minutes', softer and 47 ms later. */
+    static final Spr UA = new Spr(), UB = new Spr();
+    static float spring(float t) { return UA.at(t); }
+    static void unlockSprings() {
+        SK = Math.max(50, Lucent.g("aodwp_wclock_unlock_k", 308));
+        SZ = Math.max(0.2f, Math.min(0.99f, Lucent.g("aodwp_wclock_unlock_z", 70) / 100f));
+        UA.set(SK, SZ, SV, 0f);
+        UB.set(SK * 269f / 308f, Math.min(0.99f, SZ * 0.744f / 0.85f), SV, Lucent.g("aodwp_wclock_min_delay", 47) / 1000f);
+    }
+    // v109: morph steps - HGHT 10 (the sub-step scale makes it continuous), weight 20: half the Paints of v108
+    static int qh(float hf) { return Math.max(1, Math.min(1000, Math.round(hf / 10f) * 10)); }
+    static int qw(float wf) { return Math.max(1, Math.min(1000, Math.round(wf / 20f) * 20)); }
+    static boolean unlockOn() {
+        return Lucent.g("aodwp_wclock_unlock", 1) == 1 && Lucent.g("aodwp_cos_hclock", 0) == 1 && CosClock.lockOn();
+    }
+    static volatile int uPhase;                  // 0 none, 1 armed (hold under the keyguard), 2 morphing
+    static volatile long uArmAt, uT0, uHandAt, uFadeAt;
+    static volatile boolean uNotShown;           // the launcher said its clock is not on screen
+    static volatile boolean uLauncherVis;        // ... or that it is
+    static volatile float uDx, uDy;              // launcher page offset of its clock (normally 0)
+    static volatile long frameMs;                // vsync time of WallDim's current frame (uptime ms)
+    private static final CosClock UL = new CosClock(), UL2 = new CosClock();
+    private static final android.graphics.RectF UB2 = new android.graphics.RectF();
+    static final int HOURS = 1 | 2 | 16, MINUTES = 4 | 8;   // CosClock.mask: digits 0-3, 16 = the dot
+
+    /** Lays cc out between poses A and B at u (both groups of both morphs). Returns the exact HGHT (sub-step scale). */
+    static float lay(CosClock cc, android.content.Context cx, int[] dg, float[] A, float[] B, float u, float dxB, float dyB, float hAdd,
+                     int cTop, int cBot, int cRed) {
+        float hf = Math.max(1f, Math.min(1000f, CosClock.lerp(A[1], B[1], u) + hAdd));
+        cc.xs = CosClock.lerp(A[8], B[8], u);
+        cc.fitL = CosClock.lerp(A[9], B[9], u);
+        cc.fitW = A[10] > 0f && B[10] > 0f ? CosClock.lerp(A[10], B[10], u) : (u > 0.5f ? B[10] : A[10]);
+        cc.build(cx, dg, qw(CosClock.lerp(A[0], B[0], u)), qh(hf), CosClock.lerp(A[2], B[2], u),
+            Math.max(0f, Math.min(1f, CosClock.lerp(A[3], B[3], u))), CosClock.lerp(A[4], B[4] + dxB, u),
+            CosClock.lerp(A[5], B[5], u), CosClock.lerp(A[6], B[6] + dyB, u), A[7], cTop, cBot, cRed);
+        return hf;
+    }
+    /** One group of digits: squash/stretch (sx, sy about px,top), the HGHT sub-step, then the paths. */
+    static void drawGroup(Canvas c, CosClock cc, int mask, float hf, float top, float sx, float sy, float px,
+                          float am, float ar, android.graphics.Shader sm, android.graphics.Shader sr) {
+        int s = c.save();
+        try {
+            if (Math.abs(sx - 1f) > 1e-4f || Math.abs(sy - 1f) > 1e-4f) c.scale(sx, sy, px, top);
+            float ys = CosClock.em(hf) / CosClock.em(qh(hf));
+            if (Math.abs(ys - 1f) > 0.0005f) c.scale(1f, ys, 0f, top);
+            cc.mask = mask;
+            if (sm != null) cc.drawWith(c, am, ar, sm, sr); else cc.draw(c, am, ar);
+        } finally { c.restoreToCount(s); }
+    }
+    private static final float[] P0 = new float[11], P1 = new float[11];
+    private static final Matrix U_SCREEN = new Matrix();
+    private static int uTop, uBot, uRed, uHandMs;
+    private static float uA0, uA1m, uA1r, uMat, uGlow, uHomeDy;
+    private static boolean uHold, uFx, uScene, uStaged;
+    private static float uDepth;
+    private static volatile boolean uEarly;
+    private static android.content.Context uCtx;
+    private static int[] uDg; private static long uDgAt;
+    private static int uFrames; private static long uLast, uGap, uDrawMax;
+    private static boolean rxOn;
+
+    static boolean unlockArmed() { return uPhase != 0; }
+
+    /** Unlock decided (Hook.sendGoingAway, before CosClock.onUnlock). */
+    /** v110: set at every keyguard going-away (any unlock path), cleared at the next lock. */
+    static volatile boolean kgGone;
+    static void unlockArm(String why) {
+        kgGone = true;
+        long now = SystemClock.uptimeMillis();
+        if (uPhase != 0 && now - uArmAt < 1500) return;
+        if (uPhase != 0) unlockEnd("stale");
+        if (!unlockOn()) {                                  // v106: say why (v105 was silent here)
+            if (Lucent.g("aodwp_wclock_unlock", 1) == 1 && CosClock.lockOn()) Hook.log("wclock unlock: inactive (home screen clock is off)");
+            return;
+        }
+        String no = null;
+        View v = CosClock.lockView != null ? CosClock.lockView.get() : null;
+        CosClock.St s = v == null ? null : CosClock.st(v);
+        Object eng = WallDim.ENG != null ? WallDim.ENG.get() : null;
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) no = "not on the main thread";
+        else if (!WallDim.handles() || eng == null) no = "wallpaper not drawable";
+        else if (WpCrop.which(eng) == android.app.WallpaperManager.FLAG_LOCK) no = "lock-only wallpaper";
+        else if (FpDrop.active) no = "fingerprint drop";
+        else if (phase != 0) no = "AOD clock session";
+        else if (v == null || !v.isShown() || !v.isAttachedToWindow()) no = "no lock clock";
+        else if (!Clock.interactive(v)) no = "screen off";
+        else if (CosClock.pinRaw > 0.001f) no = "dozing";
+        else if (s.animating || s.fadeAt != 0) no = "clock animating";
+        else if (CosClock.alphaChain(v) < 0.99f) no = "clock not fully shown";
+        else { try { if (v.getDisplay() != null && v.getDisplay().getRotation() != 0) no = "rotated"; } catch (Throwable ignored) {} }
+        if (no != null) { Hook.log("wclock unlock: v97 path (" + no + ")"); return; }
+        try {
+            Matrix m = new Matrix();
+            CosClock.screenMatrix(v, m);
+            float[] mv = new float[9]; m.getValues(mv);
+            if (Math.abs(mv[0] - 1f) > 0.002f || Math.abs(mv[4] - 1f) > 0.002f || Math.abs(mv[1]) > 0.002f || Math.abs(mv[3]) > 0.002f
+                || Math.abs(mv[6]) > 1e-5f || Math.abs(mv[7]) > 1e-5f) { Hook.log("wclock unlock: v97 path (clock transformed " + m + ")"); return; }
+            float sm = s.small < 0f ? (CosClock.normal(v) ? 0f : 1f) : s.small;
+            android.content.Context c = v.getContext();
+            int[] dg = CosClock.digits(c);
+            try {
+                CosClock.uOverride = 0f; CosClock.pose(UL, v, dg, 0f, sm, s); UL.inputs(P0);
+                CosClock.uOverride = 1f; CosClock.pose(UL, v, dg, 0f, sm, s); UL.inputs(P1);
+            } finally { CosClock.uOverride = -1f; }
+            uTop = UL.colTop(); uBot = UL.colBot(); uRed = UL.colRed();
+            float dp = c.getResources().getDisplayMetrics().density;
+            uA0 = Lucent.g("aodwp_cos_clock_alpha", 255) / 255f;
+            int la = Lucent.g("aodwp_cos_clock_alpha", 255);
+            uA1m = Lucent.g("aodwp_cos_hclock_alpha", la) / 255f;
+            uA1r = Lucent.g("aodwp_cos_hclock_red_alpha", la) / 255f;
+            uMat = Mat.id(Mat.CLOCK) != 0 ? 1f : 0f;
+            uFx = ClockFx.on();
+            uScene = uFx && SceneLight.on();
+            uDepth = 0f;                                // v106: the lock clock behind the subject: start cut like the view
+            try { if (DepthClock.on()) uDepth = DepthClock.amount(v, s.wake < 0f ? 1f : s.wake, 0f, true); } catch (Throwable t) { uDepth = 0f; }
+            uGlow = uFx ? Lucent.g("aodwp_cos_clock_glow", 20) / 100f : 0f;
+            uGlowR = Lucent.g("aodwp_cos_clock_glow_r", 26) * dp;
+            uHomeDy = Lucent.g("aodwp_cos_hclock_dy", 0) * dp;
+            uHandMs = Math.max(1, Lucent.g("aodwp_wclock_unlock_hand_ms", 150));
+            uStaged = Stage.alive;                      // v105: the wallpaper already shows this clock (no view on top)
+            uHold = uA0 >= 0.98f || uStaged;            // an opaque view hides the copy exactly; otherwise draw nothing early
+            U_SCREEN.set(m);
+            uCtx = c; uDg = dg; uDgAt = now;
+            uDx = 0f; uDy = 0f; uNotShown = false; uLauncherVis = false; uWent = false; uT0 = 0; uHandAt = 0; uFadeAt = 0;
+            uFrames = 0; uLast = 0; uGap = 0; uDrawMax = 0;
+            unlockSprings();
+            uArmAt = now;
+            uPhase = 1;
+            uEarly = why != null && why.startsWith("biometric mode 5") && Lucent.g("aodwp_wclock_unlock_early", 1) == 1;
+            register(c);
+            warm(c);
+            final long armed = now;
+            if (uEarly) {                               // v107: Nothing hides the lock screen ~1 frame after this decision
+                uT0 = now + Math.max(0, Lucent.g("aodwp_wclock_unlock_lead", 30));
+                uHandAt = uT0 + Math.max(300, Lucent.g("aodwp_wclock_unlock_hand", 650));
+                uPhase = 2;
+                hand(uHandAt);
+            }
+            WallDim.pump();                             // the hold copy, or the spring from now on
+            Scene.MAIN.postDelayed(new Runnable() { public void run() {
+                if (uArmAt == armed && (uPhase == 1 || (uEarly && !uWent && uPhase == 2))) { unlockEnd("no going-away transition"); hand(0L); }
+            } }, 900);
+            Hook.log("wclock unlock: armed (" + why + ") lock w" + (int) P0[0] + " h" + (int) P0[1] + " size " + Math.round(P0[2])
+                + " top " + Math.round(P0[6]) + " -> home w" + (int) P1[0] + " h" + (int) P1[1] + " size " + Math.round(P1[2])
+                + " top " + Math.round(P1[6]) + " fx=" + uFx + " mat=" + uMat + " hold=" + uHold + " depth=" + uDepth + " at " + mv[2] + "," + mv[5]);
+        } catch (Throwable t) { uPhase = 0; CosClock.uOverride = -1f; Hook.log("wclock unlock arm: " + t); }
+    }
+
+    /** v108: as soon as the lock screen shows (main thread): lay out both ends and warm the morph's Paints, so the
+     *  first frames never create typefaces (v107: 70-100 ms of warming ran in parallel with them). */
+    private static String warmKey;
+    static void prewarm(View v, CosClock.St s) {
+        if (uPhase != 0 || !unlockOn()) return;
+        float sm = s.small < 0f ? (CosClock.normal(v) ? 0f : 1f) : s.small;
+        int[] dg = CosClock.digits(v.getContext());
+        CosClock tmp = new CosClock();
+        float[] a0 = new float[11], a1 = new float[11];
+        try {
+            CosClock.uOverride = 0f; CosClock.pose(tmp, v, dg, 0f, sm, s); tmp.inputs(a0);
+            CosClock.uOverride = 1f; CosClock.pose(tmp, v, dg, 0f, sm, s); tmp.inputs(a1);
+        } finally { CosClock.uOverride = -1f; }
+        String k = a0[0] + "/" + a0[1] + "/" + a1[0] + "/" + a1[1] + "/" + Lucent.g("aodwp_wclock_unlock_z", 70);
+        if (k.equals(warmKey)) return;
+        warmKey = k;
+        unlockSprings();
+        warm(v.getContext(), a0[0], a1[0], a0[1], a1[1]);
+    }
+    private static void warm(final android.content.Context c) { warm(c, P0[0], P1[0], P0[1], P1[1]); }
+    /** The variation Paints the spring will visit, in order, off the main thread (each is a native typeface). */
+    private static void warm(final android.content.Context c, final float w0, final float w1, final float h0, final float h1) {
+        Thread th = new Thread(new Runnable() { public void run() {
+            long a = SystemClock.uptimeMillis(); int n = 0, lw = -1, lh = -1;
+            for (Spr sp : new Spr[]{UA, UB})
+                for (float t = 0f; t <= sp.delay + sp.end; t += 1f / 120f) {
+                    float u = sp.at(t);
+                    int w = qw(CosClock.lerp(w0, w1, u)), h = qh(Math.max(1f, CosClock.lerp(h0, h1, u)));
+                    if (w == lw && h == lh) continue;
+                    lw = w; lh = h;
+                    if (CosClock.hasPaint(w, h)) continue;      // v109: only what is missing (the cache is shared)
+                    CosClock.warm(c, w, h); n++;
+                }
+            if (n == 0) return;
+            Hook.log("wclock unlock: warmed " + n + " paints in " + (SystemClock.uptimeMillis() - a) + " ms");
+        } }, "aodwp-warm");
+        th.setPriority(Thread.NORM_PRIORITY);
+        th.start();
+    }
+
+    /** Shell started the going-away transition (the keyguard vanishes now). */
+    private static volatile boolean uWent;
+    static void unlockGo(long n, boolean homeSeen, boolean appSeen, String roles) {
+        boolean toHome = homeSeen || (!appSeen && uLauncherVis);
+        if (uPhase == 2 && uEarly && !uWent) {          // v107: already running since the decision; just confirm the target
+            uWent = true;
+            if (!toHome || uNotShown) { hcVis = false; Hook.log("wclock unlock: not going home (" + roles + ")"); if (uFadeAt == 0) uFadeAt = SystemClock.uptimeMillis(); hand(0L); WallDim.pump(); }
+            else Hook.log("wclock unlock: transition +" + (n - uArmAt) + " ms after arm, spring at +" + (n - uT0) + " ms (" + roles + ")");
+            return;
+        }
+        if (uPhase != 1) return;
+        if (!toHome) { hcVis = false; Hook.log("wclock unlock: not going home (" + roles + ")"); unlockEnd("not to home"); hand(0L); return; }
+        if (uNotShown) { unlockEnd("launcher clock not on screen"); hand(0L); return; }
+        uT0 = n;
+        uHandAt = n + Math.max(300, Lucent.g("aodwp_wclock_unlock_hand", 650));
+        uPhase = 2;
+        hand(uHandAt);
+        WallDim.pump();
+        Hook.log("wclock unlock: go +" + (n - uArmAt) + " ms after arm, hand at +" + (uHandAt - n) + " (" + roles + ")");
+    }
+
+    static final float[] ULP = new float[11]; private static final float[] UMV = new float[9];
+    static volatile float ulpA, ulpMat; static volatile long ulpAt, ulpFrom; static volatile boolean ulpOk;
+    static void unlockEnd(String why) {
+        int p = uPhase;
+        uPhase = 0;
+        if (p == 0) return;
+        if ("lock".equals(why) && p == 2 && ulpOk && SystemClock.uptimeMillis() - ulpAt < 150) ulpFrom = SystemClock.uptimeMillis();   // v109d
+        Hook.log("wclock unlock: end (" + why + ") frames=" + uFrames + " maxGap=" + uGap + "ms maxDraw=" + uDrawMax + "ms");
+        try { WallDim.pump(); } catch (Throwable ignored) {}   // one more frame without the clock
+    }
+
+    private static void hand(long at) {
+        android.content.Context c = uCtx;
+        if (c == null) return;
+        try {
+            c.sendBroadcast(new android.content.Intent(ACTION_HAND).setPackage("com.nothing.launcher").putExtra("at", at)
+                .addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND));
+        } catch (Throwable t) { Hook.log("wclock hand: " + t); }
+    }
+
+    /** The launcher's answer to HOME_IN: is its clock on screen, and where (page offset). */
+    static void register(android.content.Context c) {
+        if (rxOn) return;
+        try {
+            android.content.Context app = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+            app.registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context x, android.content.Intent i) {
+                    boolean vis = i.getBooleanExtra("vis", true);
+                    if ("state".equals(i.getStringExtra("kind"))) { hcVis = vis; hcVisAt = SystemClock.uptimeMillis(); return; }   // v109
+                    uDx = i.getFloatExtra("tx", 0f); uDy = i.getFloatExtra("ty", 0f);
+                    long age = SystemClock.uptimeMillis() - uArmAt;
+                    Hook.log("wclock unlock: launcher clock vis=" + vis + " tx=" + uDx + " ty=" + uDy + " (+" + age + " ms, phase " + uPhase + ")");
+                    if (vis) uLauncherVis = true;
+                    if (!vis) {
+                        uNotShown = true;
+                        if (uPhase == 2 && uFadeAt == 0) { uFadeAt = SystemClock.uptimeMillis(); WallDim.pump(); }
+                    }
+                }
+            }, new android.content.IntentFilter(ACTION_STATE), android.content.Context.RECEIVER_EXPORTED);
+            rxOn = true;
+            try { app.sendBroadcast(new android.content.Intent(ACTION_HAND).setPackage("com.nothing.launcher").putExtra("ask", true)); } catch (Throwable ignored) {}  // v109: state after a restart
+        } catch (Throwable t) { Hook.log("wclock unlock rx: " + t); }
+    }
+
+    static boolean unlockAnimating() { return uPhase == 2 || (lmOn && phase == 1 && SystemClock.uptimeMillis() < t0 + lmDelay + (long) (lmEnd * 1000f) + 100); }   // v109: + the lock morph (120 Hz, vsync pump)
+
+    /** WallDim's frame (wallpaper thread, engine locks held), after the dim and the AOD clock. */
+    static void drawUnlock(Canvas c, Rect surf, Object engine) {
+        int ph = uPhase;
+        if (ph == 0 || (ph == 1 && !uHold)) return;
+        long t1 = SystemClock.uptimeMillis();
+        long fm = frameMs;
+        long now = fm != 0 && Math.abs(t1 - fm) < 40 ? fm : t1;
+        float u = 0f, um = 0f, x = 0f, fade = 1f;
+        if (ph == 2) {
+            float tt = (now - uT0) / 1000f;
+            u = UA.at(tt); um = UB.at(tt);
+            long ha = uHandAt;
+            if (ha != 0 && now >= ha) {
+                x = (now - ha) / (float) uHandMs;
+                if (x >= 1f) { if (uLauncherVis) { hcVis = true; hcVisAt = SystemClock.uptimeMillis(); } unlockEnd("handed over"); return; }
+            }
+            long fa = uFadeAt;
+            if (fa != 0) { fade = 1f - (now - fa) / 120f; if (fade <= 0f) { unlockEnd("faded (launcher clock not shown)"); return; } }
+        }
+        float uc = Math.max(0f, Math.min(1f, u)), umc = Math.max(0f, Math.min(1f, um));
+        if (now - uDgAt > 1000) { uDgAt = now; uDg = CosClock.digits(uCtx); }
+        float dyB = uHomeDy + uDy;
+        float hf = lay(UL, uCtx, uDg, P0, P1, u, uDx, dyB, 0f, uTop, uBot, uRed);
+        float hfM = lay(UL2, uCtx, uDg, P0, P1, um, uDx, dyB, 0f, uTop, uBot, uRed);
+        float top = CosClock.lerp(P0[6], P1[6] + dyB, u), topM = CosClock.lerp(P0[6], P1[6] + dyB, um);
+        UL.matK = uMat; UL2.matK = uMat;                // v104: the home clock keeps the material
+        float am = CosClock.lerp(uA0, uA1m, uc), ar = CosClock.lerp(uA0, uA1r, uc), amM = CosClock.lerp(uA0, uA1m, umc);
+        if (ph == 2) synchronized (ULP) {               // v109d: where a lock during the unlock starts its morph from
+            float[] mv = UMV; U_SCREEN.getValues(mv);
+            ULP[0] = CosClock.lerp(P0[0], P1[0], u); ULP[1] = hf; ULP[2] = CosClock.lerp(P0[2], P1[2], u);
+            ULP[3] = Math.max(0f, Math.min(1f, CosClock.lerp(P0[3], P1[3], u))); ULP[4] = CosClock.lerp(P0[4], P1[4] + uDx, u) + mv[2];
+            ULP[5] = CosClock.lerp(P0[5], P1[5], u); ULP[6] = top + mv[5]; ULP[7] = P0[7]; ULP[8] = UL.xs; ULP[9] = UL.fitL; ULP[10] = UL.fitW;
+            ulpA = am * fade; ulpMat = uMat; ulpAt = SystemClock.uptimeMillis(); ulpOk = uFadeAt == 0;
+        }
+        if (x > 0f) { am *= cover(x, uA1m); ar *= cover(x, uA1r); amM *= cover(x, uA1m); }
+        am *= fade; ar *= fade; amM *= fade;
+        float glow = ph == 1 && !uStaged ? 0f : uGlow * (1f - uc) * fade;
+        float dep = uDepth * (1f - uc);                 // DepthClock.amount's (1 - unlock): it comes forward as it shrinks
+        UB2.set(UL.bounds); UB2.union(UL2.bounds);
+        int layer = -1;
+        if (dep > 0.004f) {                             // v106: a layer around the clock only (glow margin included)
+            int s0 = c.save();
+            toScreen(c, surf, engine); c.concat(U_SCREEN);
+            c.getMatrix(UM);
+            c.restoreToCount(s0);
+            float mg = (uGlowR + 16f) * 3f;
+            UR.set(UB2); UR.inset(-mg, -mg); UM.mapRect(UR);
+            UR.intersect(surf.left, surf.top, surf.right, surf.bottom);
+            if (!UR.isEmpty()) layer = c.saveLayer(UR, null);
+        }
+        int save = c.save();
+        try {
+            toScreen(c, surf, engine);
+            c.concat(U_SCREEN);
+            if (!(uFx && c.isHardwareAccelerated() && drawFx(c, am, ar, amM, glow, 1f - uc, hf, top, hfM, topM))) {
+                drawGroup(c, UL, HOURS, hf, top, 1f, 1f, 0f, am, ar, null, null);
+                drawGroup(c, UL2, MINUTES, hfM, topM, 1f, 1f, 0f, amM, amM, null, null);
+            }
+        } finally { c.restoreToCount(save); }
+        if (layer >= 0) {
+            try { cutSubject(c, surf, dep); } catch (Throwable t) { uDepth = 0f; Hook.log("wclock unlock depth: " + t); }
+            c.restoreToCount(layer);
+        }
+        if (ph == 2) {
+            uFrames++;
+            long t2 = SystemClock.uptimeMillis();
+            if (uLast != 0) uGap = Math.max(uGap, t1 - uLast);
+            uLast = t1;
+            uDrawMax = Math.max(uDrawMax, t2 - t1);
+        }
+    }
+
+    private static final Matrix UM = new Matrix();
+    private static final android.graphics.RectF UR = new android.graphics.RectF();
+    private static float uGlowR = 80f;
+    /** v106: DepthClock.cut on the wallpaper canvas - it is already in surface pixels, where the mask lives (the WM's
+     *  zoom and page offset move both together), so only bitmap -> surface remains. */
+    static void cutSubject(Canvas c, Rect surf, float a) {
+        android.graphics.Bitmap m = DepthClock.mask, ms = DepthClock.maskSrc;
+        Rect mr = DepthClock.maskCrop;
+        if (m == null || ms == null || mr == null || a <= 0f) return;
+        int s = c.save();
+        c.translate(surf.left, surf.top);
+        c.scale(surf.width() / (float) ms.getWidth(), surf.height() / (float) ms.getHeight());
+        c.translate(mr.left, mr.top);
+        c.scale(mr.width() / (float) m.getWidth(), mr.height() / (float) m.getHeight());
+        DMP.setAlpha(Math.round(255 * Math.min(1f, a)));
+        c.drawBitmap(m, 0, 0, DMP);
+        c.restoreToCount(s);
+    }
+    private static final android.graphics.Paint DMP = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+    static { DMP.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OUT)); }
+
+    /** Wallpaper's share of a constant-coverage crossfade while the launcher's copy rises to x * C. */
+    private static float cover(float x, float C) {
+        if (C <= 0.001f) return 1f - x;
+        return Math.max(0f, (1f - (1f - C) / (1f - x * C)) / C);
+    }
+
+    /** Screen coordinates -> this wallpaper surface (crop, page offset and the WM's wallpaper zoom), like drawOn(). */
+    private static final float[] UMAP = new float[3];
+    static void toScreen(Canvas c, Rect surf, Object engine) {
+        int W = screenW, Hh = screenH;
+        if (W <= 0 || Hh <= 0) {
+            try {
+                android.view.WindowManager wm = (android.view.WindowManager) uCtx.getSystemService(android.content.Context.WINDOW_SERVICE);
+                Rect r = wm.getMaximumWindowMetrics().getBounds(); W = screenW = r.width(); Hh = screenH = r.height();
+            } catch (Throwable t) { W = surf.width(); Hh = surf.height(); }
+        }
+        float xo = 0.5f, yo = 0.5f;
+        try { xo = XposedHelpers.getFloatField(engine, "mPendingXOffset"); } catch (Throwable ignored) {}
+        try { yo = XposedHelpers.getFloatField(engine, "mPendingYOffset"); } catch (Throwable ignored) {}
+        WpCrop.map(engine, surf, W, Hh, xo, yo, UMAP);
+        float sc = UMAP[0];
+        c.scale(1f / sc, 1f / sc);
+        c.translate(UMAP[1], UMAP[2]);
+        float zoom = 0f;
+        try { zoom = XposedHelpers.getFloatField(engine, "mZoom"); } catch (Throwable ignored) {}
+        float ws = 1f + (maxScale() - 1f) * (1f - Math.max(0f, Math.min(1f, zoom)));
+        if (ws > 0.5f && ws != 1f) c.scale(1f / ws, 1f / ws, W / 2f, Hh / 2f);
+    }
+
+    // ClockFx's rest look (liquid-metal fill + bloom) with this thread's own nodes/shaders (ClockFx's are the view's)
+    private static android.graphics.RenderNode fxRaw, fxContent, fxGlow;
+    private static android.graphics.RuntimeShader fxMain, fxRed;
+    private static float fxLastR = -1f;
+    private static final float[] FC0 = new float[4], FC1 = new float[4], FBOX = new float[4];
+    private static final android.graphics.RectF FR = new android.graphics.RectF();
+    private static boolean fxErr;
+    private static final float[] SPOS = new float[2], SBOX = new float[4];
+    private static boolean drawFx(Canvas cv, float am, float ar, float amM, float glowA, float light, float hf, float top, float hfM, float topM) {
+        if (fxErr) return false;
+        try {
+            android.graphics.RectF b = UB2;
+            if (b.isEmpty()) return false;
+            if (fxRaw == null) {
+                fxRaw = new android.graphics.RenderNode("aodwp-unlock-raw");
+                fxContent = new android.graphics.RenderNode("aodwp-unlock");
+                fxGlow = new android.graphics.RenderNode("aodwp-unlock-glow");
+                fxMain = new android.graphics.RuntimeShader(ClockFx.FILL);
+                fxRed = new android.graphics.RuntimeShader(ClockFx.FILL);
+            }
+            float dp = android.content.res.Resources.getSystem().getDisplayMetrics().density;
+            FBOX[0] = b.left; FBOX[1] = b.top; FBOX[2] = b.right; FBOX[3] = b.bottom;
+            rgba(UL.colTop(), FC0); rgba(UL.colBot(), FC1); fill(fxMain);
+            rgba(UL.colRed(), FC0); rgba(CosClock.shade(UL.colRed(), 0.80f), FC1); fill(fxRed);
+            float glowR = Lucent.g("aodwp_cos_clock_glow_r", 26) * dp;
+            float m = glowR * 2.5f + 8 * dp;
+            FR.set(b); FR.inset(-m, -m);
+            int l = (int) Math.floor(FR.left), t = (int) Math.floor(FR.top), r = (int) Math.ceil(FR.right), bt = (int) Math.ceil(FR.bottom);
+            fxRaw.setPosition(l, t, r, bt);
+            android.graphics.RecordingCanvas rc = fxRaw.beginRecording();
+            try {
+                rc.translate(-l, -t);
+                drawGroup(rc, UL, HOURS, hf, top, 1f, 1f, 0f, am, ar, fxMain, fxRed);
+                drawGroup(rc, UL2, MINUTES, hfM, topM, 1f, 1f, 0f, amM, amM, fxMain, fxRed);
+            } finally { fxRaw.endRecording(); }
+            float m2 = 8 * dp;
+            if (uScene) m2 = Math.max(m2, SceneLight.shadowOff(dp) * 1.8f + 6 * dp);   // room for the soft shadow (as ClockFx)
+            FR.set(b); FR.inset(-m2, -m2);
+            int cl = (int) Math.floor(FR.left), ct = (int) Math.floor(FR.top), cr = (int) Math.ceil(FR.right), cb = (int) Math.ceil(FR.bottom);
+            fxContent.setPosition(cl, ct, cr, cb);
+            android.graphics.RecordingCanvas cc = fxContent.beginRecording();
+            try { cc.translate(-cl, -ct); cc.drawRenderNode(fxRaw); } finally { fxContent.endRecording(); }
+            android.graphics.RenderEffect le = null;
+            if (uScene && light > 0.002f) {                 // the view's scene light (same snapshot), fading out with the morph
+                SPOS[0] = 0f; SPOS[1] = 0f; U_SCREEN.mapPoints(SPOS);
+                SBOX[0] = b.left - cl; SBOX[1] = b.top - ct; SBOX[2] = b.right - cl; SBOX[3] = b.bottom - ct;
+                android.graphics.RuntimeShader ls = SceneLight.effectWp(dp, cl, ct, SPOS, SBOX, light);
+                if (ls != null) le = android.graphics.RenderEffect.createRuntimeShaderEffect(ls, "content");
+            }
+            fxContent.setRenderEffect(le);
+            if (glowA > 0.005f) {
+                int gw = Math.max(1, (r - l) / 4), gh = Math.max(1, (bt - t) / 4);
+                fxGlow.setPosition(0, 0, gw, gh);
+                android.graphics.RecordingCanvas gc = fxGlow.beginRecording();
+                try { gc.scale(0.25f, 0.25f); gc.translate(-l, -t); gc.drawRenderNode(fxRaw); } finally { fxGlow.endRecording(); }
+                float gr = Math.max(1f, glowR / 4f);
+                if (Math.abs(gr - fxLastR) > 0.4f) {
+                    fxGlow.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(gr, gr, android.graphics.Shader.TileMode.DECAL));
+                    fxLastR = gr;
+                }
+                fxGlow.setAlpha(Math.min(1f, glowA));
+                cv.save(); cv.translate(l, t); cv.scale(4f, 4f); cv.drawRenderNode(fxGlow); cv.restore();
+            }
+            cv.drawRenderNode(fxContent);
+            return true;
+        } catch (Throwable e) { fxErr = true; Hook.log("wclock unlock fx: " + e); return false; }
+    }
+    private static void rgba(int c, float[] o) {
+        o[0] = ((c >> 16) & 255) / 255f; o[1] = ((c >> 8) & 255) / 255f; o[2] = (c & 255) / 255f; o[3] = 1f;
+    }
+    private static void fill(android.graphics.RuntimeShader sh) {
+        sh.setFloatUniform("c0", FC0); sh.setFloatUniform("c1", FC1); sh.setFloatUniform("box", FBOX);
+        sh.setFloatUniform("sheen", -0.35f); sh.setFloatUniform("amt", 0f);
+    }
+
+    /** A damped spring 0 -> 1 (k stiffness, z damping ratio, v0 start velocity /s), starting after delay s. */
+    static final class Spr {
+        float k = 308f, z = 0.7f, v0 = 8.1f, delay, end = 0.6f, vmax = 1f;
+        void set(float k, float z, float v0, float delay) {
+            this.k = k; this.z = z; this.v0 = v0; this.delay = Math.max(0f, delay);
+            float vm = 1e-3f, e = 0.2f;
+            for (float t = 0.004f; t < 2.5f; t += 0.004f) {
+                float v = (raw(t + 0.002f) - raw(t - 0.002f)) / 0.004f;
+                if (v > vm) vm = v;
+                if (Math.abs(raw(t) - 1f) > 0.002f || Math.abs(v) > 0.05f) e = t + 0.03f;
+            }
+            vmax = vm; end = Math.min(2f, e);
+        }
+        float raw(float t) {
+            if (t <= 0f) return 0f;
+            double w = Math.sqrt(k);
+            if (z >= 0.999f) return (float) (1 - Math.exp(-w * t) * (1 + (w - v0) * t));
+            double wd = w * Math.sqrt(1 - z * z), b = (z * w - v0) / wd;
+            return (float) (1 - Math.exp(-z * w * t) * (Math.cos(wd * t) + b * Math.sin(wd * t)));
+        }
+        float at(float t) { t -= delay; return t <= 0f ? 0f : t >= end ? 1f : raw(t); }
+        /** Velocity / its peak, -1..1 (0 before and after). */
+        float vel(float t) {
+            t -= delay;
+            if (t <= 0f || t >= end) return 0f;
+            float a = Math.max(0f, t - 0.002f);
+            return Math.max(-1f, Math.min(1f, (raw(t + 0.002f) - raw(a)) / (t + 0.002f - a) / vmax));
+        }
     }
 }

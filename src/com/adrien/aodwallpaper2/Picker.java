@@ -568,6 +568,31 @@ public class Picker extends Activity {
         sliderRow(l, "Width", "aodwp_cos_clock_xs", 1000, 400, 2500, PERMILLE);
         reg(new Runnable() { public void run() { put("aodwp_cos_clock_dx", 0); put("aodwp_cos_clock_top", 128); } });
 
+        LinearLayout hc = group(p, "Home Screen", "The clock also sits at the top of your first home page. Unlocking shrinks the lock-screen clock into it.");
+        switchRow(hc, "Home Screen Clock", "aodwp_cos_hclock", 0, null);
+        sliderRow(hc, "Home Clock Height", "aodwp_cos_hclock_hght", HomeClock.H_HOME, 1, 600, RAW);
+
+        LinearLayout st = group(p, "Style", "Glass is the HyperOS 4 look: tall thin digits you can see through, with a bright edge.");
+        segRow(st, null, "aodwp_cos_clock_style", new String[]{"Solid", "Glass"}, seq(2), 0, new Runnable() { public void run() {
+            // the HyperOS 4 proportions (measured on the reference: digits ~4.5x taller than wide, edge to edge, touching)
+            String[] k = {"aodwp_cos_clock_wght", "aodwp_cos_clock_hght", "aodwp_cos_clock_xs", "aodwp_cos_clock_track", "aodwp_cos_clock_size"};
+            int[] glass = {900, 1000, 1000, 0, 250};      // v117: the module's own glass digits, sized on the reference
+            int[] solid = {560, CosClock.H_LOCK, 1000, 0, CosClock.SIZE_PERMILLE};
+            boolean g = get("aodwp_cos_clock_style", 0) == 1;
+            for (int i = 0; i < k.length; i++) {
+                if (g) { put(k[i] + "_solid", get(k[i], solid[i])); put(k[i], glass[i]); }
+                else put(k[i], get(k[i] + "_solid", solid[i]));
+            }
+        }});
+        sliderRow(st, "Weight", "aodwp_cos_clock_wght", 560, 1, 1000, RAW);
+        sliderRow(st, "Spacing", "aodwp_cos_clock_track", 0, -400, 200, SIGNED);
+        switchRow(st, "Red First Digit (Glass)", "aodwp_cos_clock_glass_accent", 0, null);
+        switchRow(st, "Real Glass", "aodwp_cos_clock_glass_real", 1, null);
+        sliderRow(st, "Refraction", "aodwp_cos_clock_glass_refr", 10, 0, 40, RAW);
+        sliderRow(st, "Glass Fill", "aodwp_cos_clock_glass_fill", 40, 0, 100, PCT);
+        sliderRow(st, "Glass Edge", "aodwp_cos_clock_glass_rim", 55, 0, 100, PCT);
+        sliderRow(st, "Edge Width", "aodwp_cos_clock_glass_w", 50, 10, 200, RAW);
+
         LinearLayout col = group(p, "Colour", null);
         colorRow(col, "First Digit", "aodwp_cos_clock_accent", CosClock.RED, CosClock.RED);
         colorRow(col, "Other Digits", "aodwp_cos_clock_main", -1, 0xFFF4F4F6);

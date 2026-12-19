@@ -324,7 +324,9 @@ final class SceneLight {
      * so it matches the view clock it hands over to. Wallpaper thread: own shader + bitmap shaders, and it only reads
      * the light the view last settled on (no smoothing state is touched here).
      */
-    static RuntimeShader effectWp(float dp, float nl, float nt, float[] pos, float[] box) {
+    static RuntimeShader effectWp(float dp, float nl, float nt, float[] pos, float[] box) { return effectWp(dp, nl, nt, pos, box, 1f); }
+    /** v103: k scales the whole effect (light, tint, wrap, shadow): the unlock fades it out towards the unlit home clock. */
+    static RuntimeShader effectWp(float dp, float nl, float nt, float[] pos, float[] box, float k) {
         if (!on()) return null;
         RuntimeShader r = shaderWp;
         Snap a = prev, b = cur;
@@ -344,11 +346,12 @@ final class SceneLight {
         r.setFloatUniform("mixT", mt);
         float dir = g("aodwp_clock_scene_dir", 60) / 100f;
         r.setFloatUniform("ldir", lx, ly);
-        r.setFloatUniform("lstr", Math.min(1.5f, l * dir * 1.6f));
+        k = Math.max(0f, Math.min(1f, k));
+        r.setFloatUniform("lstr", Math.min(1.5f, l * dir * 1.6f) * k);
         r.setFloatUniform("lcol", cr, cg, cb);
-        r.setFloatUniform("tint", g("aodwp_clock_scene_tint", 55) / 100f);
-        r.setFloatUniform("wrap", g("aodwp_clock_scene_wrap", 35) / 100f);
-        r.setFloatUniform("shad", dir * (0.35f + 0.65f * Math.min(1f, l * 1.6f)) * 0.55f);
+        r.setFloatUniform("tint", g("aodwp_clock_scene_tint", 55) / 100f * k);
+        r.setFloatUniform("wrap", g("aodwp_clock_scene_wrap", 35) / 100f * k);
+        r.setFloatUniform("shad", dir * (0.35f + 0.65f * Math.min(1f, l * 1.6f)) * 0.55f * k);
         r.setFloatUniform("rad", Math.max(1.5f, g("aodwp_clock_scene_rad", 25) / 10f * dp));
         r.setFloatUniform("soff", shadowOff(dp));
         r.setFloatUniform("box", box);

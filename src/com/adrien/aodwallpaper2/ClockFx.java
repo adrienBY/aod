@@ -196,6 +196,34 @@ final class ClockFx {
         return true;
     }
 
+    /** v105: one frame's effect values (main thread), so another thread (the stage) can draw the same look. */
+    static final class P { float sheenPos, sheenAmt, glowA, glowR, len, ca; boolean scene; }
+    /** Same maths and side effects as draw0's timeline/smear section (call instead of draw(), on the main thread). */
+    static void params(View v, CosClock.St s, float d, float pxRange, P o) {
+        float dp = v.getResources().getDisplayMetrics().density;
+        long now = SystemClock.uptimeMillis();
+        float tw = s.wTarget && s.wT0 != 0 ? (now - s.wT0) : 1e9f;
+        int sheenMs = Math.max(1, Lucent.g("aodwp_cos_clock_sheen_ms", 950));
+        float ts = Math.min(1f, tw / sheenMs);
+        o.sheenPos = CosClock.lerp(-0.35f, 1.4f, 1f - (1f - ts) * (1f - ts) * (1f - ts));
+        o.sheenAmt = (float) Math.sin(Math.PI * ts) * Lucent.g("aodwp_cos_clock_sheen", 65) / 100f;
+        float tp = Math.min(1f, tw / 750f);
+        float pulse = (float) Math.sin(Math.PI * tp) * Lucent.g("aodwp_cos_clock_glow_pulse", 30) / 100f;
+        o.glowA = (1f - d) * (Lucent.g("aodwp_cos_clock_glow", 20) / 100f + pulse);
+        s.fxActive = ts < 1f || tp < 1f;
+        float vel = s.wAnim ? s.wV * pxRange : 0f;
+        o.len = Math.min(Lucent.g("aodwp_cos_clock_smear_max", 34) * dp, Math.abs(vel) * Lucent.g("aodwp_cos_clock_smear", 22) / 1000f);
+        o.ca = o.len > 0.75f ? Math.signum(vel) * o.len * Lucent.g("aodwp_cos_clock_chroma", 30) / 100f : 0f;
+        o.glowR = Lucent.g("aodwp_cos_clock_glow_r", 26) * dp * (1f + pulse);
+        o.scene = SceneLight.on();
+        if (o.scene) {
+            RectF b = s.draw.bounds;
+            SceneLight.cx = s.pos[0] + b.centerX(); SceneLight.cy = s.pos[1] + b.centerY();
+            if (s.fxActive || s.wAnim || s.animating) SceneLight.busyUntil = now + 500;
+            try { SceneLight.request(v); } catch (Throwable ignored) {}   // keep the wallpaper snapshot fresh, as effect() does
+        }
+    }
+
     private static void set(RuntimeShader sh, float sheenPos, float amt) {
         sh.setFloatUniform("c0", C0);
         sh.setFloatUniform("c1", C1);
