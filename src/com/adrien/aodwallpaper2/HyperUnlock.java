@@ -16,7 +16,7 @@ import java.util.ArrayList;
  * Port of HyperOS 3.1 MiuiHome UserPresentAnimationCompatPhone / UserPresentAnimationCompatBase / CameraLite.
  * Every home item (icons, widgets, dock) is a point in a pseudo-3D scene seen by a 120deg-FOV camera.
  * On unlock each item springs from z' (close to the camera: huge, blurred, transparent) to z = 0.
- * See /home/claude/study/hunlock_impl.md.
+ * See docs/notes/hunlock_impl.md.
  */
 class HyperUnlock {
     static boolean on() { return Lucent.g("aodwp_hunlock", 1) == 1; }

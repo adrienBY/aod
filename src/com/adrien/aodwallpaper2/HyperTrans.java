@@ -34,7 +34,7 @@ import java.util.List;
 /**
  * HyperOS-style app open / close transitions for the Nothing launcher (Launcher3 / quickstep).
  * Everything is a spring: mass 1, stiffness = (2*PI/response)^2, damping ratio.
- * See /home/claude/study/htrans_impl.md for hook points and tuning keys.
+ * See docs/notes/htrans_impl.md for hook points and tuning keys.
  */
 class HyperTrans {
     static final String T = "HyperTrans: ";
