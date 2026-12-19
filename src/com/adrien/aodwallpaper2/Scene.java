@@ -84,7 +84,6 @@ final class Scene {
         if (at <= 0 || n - at > 1500 || at > n) at = n;
         stampAt = at;
         try { WallDim.lock(n); } catch (Throwable t) { Hook.log("walldim lock: " + t); }
-        try { c.sendBroadcast(new Intent("fr.adrien.aodwp.WP_LOCK").setPackage("com.adrien.aodwallpaper2").addFlags(Intent.FLAG_RECEIVER_FOREGROUND)); } catch (Throwable t) { }   // v87g: LiveWall starts its AOD move with the scene
         try { Curtain.begin(); } catch (Throwable t) { Hook.log("curtain begin: " + t); }
         startedAt = 0;
         // v77c: the AOD clock timeline starts with the scene (Run.begin), or at the press if SystemUI cannot run it

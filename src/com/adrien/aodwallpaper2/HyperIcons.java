@@ -55,7 +55,7 @@ class HyperIcons {
     // ---- settings (Settings.Global), re-read at most once a second ----
     static volatile int sOn = 1, sMode = 1, sBlur = 1, sApps = 0, sSize = 92, sGlyph = 58, sRadius = 30,
             sBlurDp = 25, sPlateA = 0x33, sHiA = 0x59, sStrokeA = 0x99, sGlyphA = 242, sFg = 1, sShadow = 1,
-            sIcon0 = 74, sTint = -1, sCos = 1, sFill = 60, sTileCol = -1, sTileBlur = 0;
+            sIcon0 = 74, sTint = -1, sCos = 1, sFill = 60, sTileCol = -1, sTileBlur = 0, sMat = 0;
     static long sLast;
 
     static void refreshPrefs() {
@@ -82,6 +82,8 @@ class HyperIcons {
         sFill = Lucent.g("aodwp_cos_icon_fill", 60);       // read here once a second, not on every icon draw
         sTileCol = Tone.tile();                            // v82: -1 stock frosted white, else ARGB tile colour
         sTileBlur = Math.max(0, Math.min(100, Lucent.g("aodwp_cos_tile_blur", 0)));   // v82: 0 opaque tile, up to 100 = see-through over a strong blur
+        sMat = Mat.sig(Mat.TILE);                          // v89: tile material (baked into the tile bitmaps)
+        try { Mat.prewarm(Mat.TILE, Mat.FOLD); } catch (Throwable t) { err("mat", t); }
     }
 
     /**
@@ -165,7 +167,7 @@ class HyperIcons {
         }
     }
 
-    static int sig() { return (((sRadius * 31 + sGlyph) * 31 + sTint) * 31 + sTileCol) * 31 + bodyA(); }
+    static int sig() { return ((((sRadius * 31 + sGlyph) * 31 + sTint) * 31 + sTileCol) * 31 + bodyA()) * 31 + sMat; }
     /** v82: tile body opacity (255 = opaque, as before); lower once the frosted blur is on so the blur shows. */
     static int bodyA() { return sTileBlur <= 0 ? 255 : 255 - Math.round(sTileBlur * 1.5f); }
     static int tileS(int minBound) { float half = minBound * (sSize / 100f) * 0.5f; return Math.max(8, Math.round(half * 2f)); }
@@ -187,7 +189,7 @@ class HyperIcons {
         }
         if (t == null) {
             int pad = Math.max(2, Math.round(s * 0.07f));
-            Bitmap lo = composeCos(g, s, pad);
+            Bitmap lo = composeCos(g, s, pad, 1f);
             if (lo == null) return null;
             t = new Tile(lo, s, pad);
             SIG.put(t, sg);
@@ -207,7 +209,7 @@ class HyperIcons {
     static void hiAsync(final Tile t, final Bitmap g) {
         EX.execute(new Runnable() { public void run() {
             try {
-                Bitmap hi = composeCos(g, t.s * 2, t.pad * 2);
+                Bitmap hi = composeCos(g, t.s * 2, t.pad * 2, 2f);
                 if (hi == null) return;
                 synchronized (HI) { HI.put(t, Boolean.TRUE); }
                 t.hi = hi;
@@ -714,6 +716,7 @@ class HyperIcons {
         }
         Tile t = e.tile;
         if (t == null) return false;
+        if (sMat != 0) Mat.watch(v);                       // v89: redraw once the material is ready
         Bitmap lo = t.lo;
         if (sTileBlur > 0) frost(cv, v, e, cx, cy, s, alpha);
         CP.setAlpha(alpha);
@@ -776,7 +779,7 @@ class HyperIcons {
     }
 
     /** Tile of size s (+pad each side for shadow). Glyph g is a white alpha mask. */
-    static Bitmap composeCos(Bitmap g, int s, int pad) {
+    static Bitmap composeCos(Bitmap g, int s, int pad, float mk) {
         try {
             int n = s + pad * 2;
             Bitmap out = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
@@ -821,6 +824,13 @@ class HyperIcons {
             d.offset(0, off); c.drawBitmap(g, null, d, cg); d.offset(0, -off);
             cg.setColorFilter(new PorterDuffColorFilter(sTint == -1 ? COS_TILE : sTint, PorterDuff.Mode.SRC_IN));
             c.drawBitmap(g, null, d, cg);
+            // v89: the tile's material, over the glyph too (it reads as printed on it); each app gets its own patch of grain
+            try {
+                android.graphics.Path clip = new android.graphics.Path();
+                clip.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW);
+                int hsh = System.identityHashCode(g) * 0x9E3779B1;
+                Mat.bake(c, clip, r, Mat.TILE, r.left - ((hsh >>> 7) & 511) * mk, r.top - ((hsh >>> 19) & 511) * mk, mk);
+            } catch (Throwable t) { err("mat tile", t); }
             // thin bright rim: white top-left, fading to faint bottom-right
             p.setShader(new LinearGradient(r.left, r.top, r.right, r.bottom,
                 new int[]{0xf2ffffff, 0x55ffffff, 0x70ffffff}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));

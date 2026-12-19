@@ -409,12 +409,7 @@ public class Hook implements IXposedHookLoadPackage {
                             }
                             // v74: non-super wallpapers just DIM on the AOD (stock puts an opaque black behind-scrim over them)
                             int dim = Lucent.g("aodwp_aod_dim", 50);
-                            if (AodDim.superWallpaper() && AodDim.live) {   // v87g: LiveWall has no AMBIENT_WALLPAPER: keep the stock black scrim off, it draws its own AOD look
-                                XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", 0f);
-                                try { AodDim.set(p.thisObject, "mAnimationDuration", Long.valueOf(0L)); } catch (Throwable ignored) {}
-                                log("AOD: live wallpaper, behind scrim 0");
-                            }
-                            else if (ShadeDim.active() || WallDim.active()) { /* v77f/v79: the dim lives in the shade / the wallpaper */ }
+                            if (ShadeDim.active() || WallDim.active()) { /* v77f/v79: the dim lives in the shade / the wallpaper */ }
                             else if (dim >= 0 && dim < 100 && !AodDim.superWallpaper()) {
                                 log("AOD dim via behind scrim " + dim + "%");
                                 XposedHelpers.setFloatField(p.thisObject, "mBehindAlpha", dim / 100f);
@@ -913,6 +908,18 @@ class Sys {
 
     static void install(ClassLoader cl) {
         if (done) return; done = true;
+        // v90: Essential Key -> weather on/off. InputManagerCallback is the one entry every key takes into the policy
+        // (whatever subclass Nothing uses for PhoneWindowManager); fall back to PhoneWindowManager itself.
+        try {
+            Class<?> imc = XposedHelpers.findClassIfExists("com.android.server.wm.InputManagerCallback", cl);
+            if (imc == null) imc = XposedHelpers.findClass("com.android.server.policy.PhoneWindowManager", cl);
+            int n = XposedBridge.hookAllMethods(imc, "interceptKeyBeforeQueueing", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) {
+                    try { if (EKey.handle(p.thisObject, p.args)) p.setResult(0); } catch (Throwable t) { Hook.log("ekey: " + t); }
+                }
+            }).size();
+            Hook.log("ekey hooks=" + n + " on " + imc.getName());
+        } catch (Throwable t) { Hook.log("ekey hook: " + t); }
         try {
             Class<?> pwm = XposedHelpers.findClass("com.android.server.policy.PhoneWindowManager", cl);
             XposedBridge.hookAllMethods(pwm, "sleepDefaultDisplayFromPowerButton", new XC_MethodHook() {
@@ -935,7 +942,7 @@ class Sys {
                         if (own) sendAt(c, Scene.ACTION, "com.android.systemui", android.os.SystemClock.uptimeMillis());
                         sendAt(c, Home.ACTION_OUT, "com.nothing.launcher", android.os.SystemClock.uptimeMillis());
                         Hook.log("power press t=" + android.os.SystemClock.uptimeMillis() + " owner=" + own);
-                        for (String pk : new String[]{"com.miui.miwallpaper.earth", "com.miui.miwallpaper.snowmountain", "com.miui.miwallpaper.geometry", "com.adrien.aodwallpaper2"})
+                        for (String pk : new String[]{"com.miui.miwallpaper.earth", "com.miui.miwallpaper.snowmountain", "com.miui.miwallpaper.geometry"})
                             send(c, ACTION_WP_LOCK, pk);
                         h.postDelayed(new Runnable() { public void run() {
                             try { Hook.log("lockNow t=" + android.os.SystemClock.uptimeMillis()); Wp.call(o, "lockNow", (Object) null); } catch (Throwable t) { Hook.log("lockNow: " + t); }
@@ -1147,10 +1154,28 @@ class Lucent {
     }
     // Settings are read from hot draw paths: cache each key for 1 s (cheap, and changes still apply within a second).
     static final java.util.HashMap<String, long[]> GC = new java.util.HashMap<>();
+    // v88: a ContentObserver drops a key the moment it changes, so a cached value can live 30 s instead of 1 s:
+    // draw threads no longer stall on a settings read every second (one of the periodic hitches).
+    static volatile boolean watching; static volatile long ttl = 1000;
+    static void watch(Context c) {
+        if (watching) return;
+        watching = true;
+        try {
+            android.os.HandlerThread ht = new android.os.HandlerThread("aodwp-settings"); ht.start();
+            c.getContentResolver().registerContentObserver(Settings.Global.CONTENT_URI, true, new android.database.ContentObserver(new android.os.Handler(ht.getLooper())) {
+                @Override public void onChange(boolean self, android.net.Uri u) {
+                    String k = u == null ? null : u.getLastPathSegment();
+                    synchronized (GC) { if (k == null) GC.clear(); else GC.remove(k); }
+                }
+            });
+            ttl = 30000;
+        } catch (Throwable t) { ttl = 1000; }
+    }
     static int g(String k, int d) {
         long now = android.os.SystemClock.uptimeMillis();
-        synchronized (GC) { long[] e = GC.get(k); if (e != null && e[2] == d && now - e[1] < 1000) return (int) e[0]; }
+        synchronized (GC) { long[] e = GC.get(k); if (e != null && e[2] == d && now - e[1] < ttl) return (int) e[0]; }
         Context c = ctx(); if (c == null) return d;
+        if (!watching) watch(c);
         int v;
         try { v = Settings.Global.getInt(c.getContentResolver(), k, d); } catch (Throwable t) { return d; }
         synchronized (GC) { long[] e = GC.get(k); if (e == null) GC.put(k, new long[]{v, now, d}); else { e[0] = v; e[1] = now; e[2] = d; } }
@@ -1819,6 +1844,44 @@ class Fp {
     static android.os.Handler bg;
     static final android.graphics.Paint IP = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG | android.graphics.Paint.FILTER_BITMAP_FLAG);
 
+    /**
+     * v91: colour of the fingerprint symbol (aodwp_fp_color, -1 = its own colours; aodwp_fp_color_wp = 1 matches the
+     * wallpaper). A colour matrix that keeps each pixel's brightness and alpha and gives it the chosen hue: glows, shading
+     * and materials keep their depth, only the colour changes. Same filter on the icon, the character and the animations.
+     */
+    static android.graphics.ColorFilter colorCf; static int colorKey = Integer.MIN_VALUE; static long colorAt;
+    static android.graphics.ColorFilter colorFilter() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - colorAt < 500 && colorKey != Integer.MIN_VALUE) return colorCf;
+        colorAt = now;
+        int c = Lucent.g("aodwp_fp_color", -1);
+        if (Lucent.g("aodwp_fp_color_wp", 0) == 1) {
+            try {
+                float[] h = Tone.wall(null, true);
+                if (h != null) c = android.graphics.Color.HSVToColor(new float[]{h[0], Math.max(0.25f, Math.min(0.6f, h[1] * 1.1f)), 1f});
+            } catch (Throwable ignored) {}
+        }
+        if (c == colorKey) return colorCf;
+        colorKey = c;
+        colorCf = c == -1 ? null : new android.graphics.ColorMatrixColorFilter(tintMatrix(c));
+        return colorCf;
+    }
+    /** out = luminance(in) x colour (scaled so white maps to the colour at full brightness), alpha kept. */
+    static float[] tintMatrix(int c) {
+        float r = ((c >> 16) & 255) / 255f, g = ((c >> 8) & 255) / 255f, b = (c & 255) / 255f;
+        float m = Math.max(r, Math.max(g, b));
+        if (m < 0.05f) { r = g = b = 0.05f; m = 0.05f; }
+        float k = 1f / m;                      // keep the brightest part bright: the colour's own value is a hue choice here
+        r *= k; g *= k; b *= k;
+        float lr = 0.2126f, lg = 0.7152f, lb = 0.0722f;
+        float v = Math.max(0.35f, m);          // darker picks still dim the symbol a little
+        return new float[]{
+            r * lr * v, r * lg * v, r * lb * v, 0, 0,
+            g * lr * v, g * lg * v, g * lb * v, 0, 0,
+            b * lr * v, b * lg * v, b * lb * v, 0, 0,
+            0, 0, 0, 1, 0};
+    }
+
     static boolean on() { return Lucent.g("aodwp_fp", 1) == 1; }
     /** v40: aodwp_fp_style = index into STYLES (0 LY, 1 Halo default, ...), set by the module app's picker. */
     static final String[] STYLES = {"ly", "halo", "fy", "hy", "jd", "melodicstream", "qy", "sw", "xw", "zf"};
@@ -1873,6 +1936,7 @@ class Fp {
                         float half = Math.min(r.width(), r.height()) * sc / 2f;
                         android.graphics.RectF dst = new android.graphics.RectF(r.exactCenterX() - half, r.exactCenterY() - half, r.exactCenterX() + half, r.exactCenterY() + half);
                         IP.setAlpha(d.getAlpha());
+                        IP.setColorFilter(colorFilter());                // v91: the symbol's colour
                         ((android.graphics.Canvas) p.args[0]).drawBitmap(b, null, dst, IP);
                         p.setResult(null);
                     }
@@ -1945,7 +2009,7 @@ class Fp {
         }
         return chr;
     }
-    static String iconKey() { String t = chr(); return t.isEmpty() ? style() : "txt:" + t; }
+    static String iconKey() { String t = chr(); return t.isEmpty() ? style() : "txt:" + t + "|" + Mat.id(Mat.FP) + ":" + Math.round(Mat.amt(Mat.FP) * 100); }
 
     static android.graphics.Bitmap textIcon(String t) {
         int n = 256;
@@ -1962,6 +2026,19 @@ class Fp {
         if (w > n * 0.86f) { size *= n * 0.86f / w; p.setTextSize(size); }
         android.graphics.Rect r = new android.graphics.Rect();
         p.getTextBounds(t, 0, t.length(), r);
+        int mat = 0;
+        try { mat = Mat.id(Mat.FP); } catch (Throwable ignored) {}
+        if (mat != 0) {                     // v89: the character as a bevelled object made of the material, with its own contact shadow
+            try {
+                p.clearShadowLayer();
+                b.eraseColor(0);
+                cv.drawText(t, n / 2f, n / 2f - r.exactCenterY(), p);
+                int[] m = new int[n * n];
+                b.getPixels(m, 0, n, 0, 0, n, n);
+                int[] o = MatGen.object(m, n, mat, MatGen.TONES[mat][0], 11, Mat.amt(Mat.FP));
+                return android.graphics.Bitmap.createBitmap(o, n, n, android.graphics.Bitmap.Config.ARGB_8888);
+            } catch (Throwable e) { Hook.log("fp mat: " + e); b.eraseColor(0); p.setShadowLayer(7f, 0f, 2f, 0x55000000); }
+        }
         cv.drawText(t, n / 2f, n / 2f - r.exactCenterY(), p);
         return b;
     }
@@ -2038,12 +2115,12 @@ class Fp {
     }
 
     static class AnimView extends android.view.View {
-        android.graphics.drawable.Drawable d; float hole;
+        android.graphics.drawable.Drawable d; float hole; android.graphics.ColorFilter appliedCf;
         final android.graphics.Paint hp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         AnimView(android.content.Context c) { super(c); }
         void start(android.graphics.drawable.Drawable dr, float h) {
             if (d instanceof android.graphics.drawable.AnimatedImageDrawable) ((android.graphics.drawable.AnimatedImageDrawable) d).stop();
-            d = dr; hole = h;
+            d = dr; hole = h; appliedCf = null;
             animate().cancel(); setAlpha(1f);
             d.setCallback(this);
             if (d instanceof android.graphics.drawable.AnimatedImageDrawable) {
@@ -2067,6 +2144,8 @@ class Fp {
             int w = getWidth(), h = getHeight();
             int layer = c.saveLayer(0, 0, w, h, null);
             d.setBounds(0, 0, w, h);
+            android.graphics.ColorFilter cf = Fp.colorFilter();   // v91: the press animation takes the symbol's colour
+            if (cf != appliedCf) { d.setColorFilter(cf); appliedCf = cf; }
             d.draw(c);
             if (hole <= 0.5f) { c.restoreToCount(layer); return; }
             float fe = Math.max(8f, hole * 0.25f);
@@ -2318,15 +2397,15 @@ class Fx {
 
 /** v74 (SystemUI): is the current wallpaper a MIUI "super" wallpaper (which dims itself for the AOD)? Cached 2 s. */
 final class AodDim {
-    static long at; static boolean sup, live;
+    static long at; static boolean sup;
     static boolean superWallpaper() {
         long now = android.os.SystemClock.uptimeMillis();
         if (now - at < 2000 && at != 0) return sup;
-        at = now; live = false;
+        at = now;
         try {
             Context c = (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
             android.app.WallpaperInfo wi = c == null ? null : android.app.WallpaperManager.getInstance(c).getWallpaperInfo();
-            sup = wi != null && wi.getPackageName() != null && (wi.getPackageName().startsWith("com.miui.miwallpaper") || (live = "com.adrien.aodwallpaper2.LiveWall".equals(wi.getServiceName())));   // v87g: LiveWall dims itself too
+            sup = wi != null && wi.getPackageName() != null && wi.getPackageName().startsWith("com.miui.miwallpaper");
         } catch (Throwable t) { sup = true; }   // unknown -> keep the old behaviour
         return sup;
     }

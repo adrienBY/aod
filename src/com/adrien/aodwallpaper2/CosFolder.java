@@ -175,7 +175,7 @@ final class CosFolder {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
                         try {
                             Panel c = cur;
-                            if (c != null && c.act == p.thisObject && p.args.length > 0 && p.args[0] != NORMAL) c.closeNow(true);
+                            if (c != null && c.act == p.thisObject && p.args.length > 0 && p.args[0] != NORMAL) c.handover();   // v90: no snap mid-gesture
                         } catch (Throwable t) { Hook.log("cosf state: " + t); }
                     }
                 }).size();
@@ -454,7 +454,7 @@ final class CosFolder {
         float cellW, cellH, gridL, gridT, titleY, wsScale, durScale = 1f;
         final RectF plate = new RectF();
         final Spring sBg = new Spring(), sIt = new Spring(), sFa = new Spring(), sPg = new Spring();
-        boolean showing, closing, running, needStart, backReg, hwl;
+        boolean showing, closing, running, needStart, backReg, hwl, handed;
         long lastNs;
         final View[] wv = new View[4]; final float[][] ws = new float[4][5]; final int[] wl = new int[4]; final boolean[] wp = new boolean[4];
         int wn; float iconA0 = 1f, lastFi = -1f, lastP = -1f;
@@ -735,7 +735,8 @@ final class CosFolder {
             b.r = -1; b.a = -1;
             durScale = 1f;
             try { durScale = ValueAnimator.getDurationScale(); } catch (Throwable ignored) {}
-            showing = true; closing = false; drag = false;
+            showing = true; closing = false; drag = false; handed = false;
+            animate().cancel();
             iconA0 = icon.getAlpha(); if (iconA0 < 0.05f) iconA0 = 1f; lastFi = -1f; lastP = -1f; holdNs = 0;
             cfgOpen();
             sBg.snap(0); sIt.snap(0); sFa.snap(0);
@@ -1029,7 +1030,7 @@ final class CosFolder {
                 for (int j = 0; j < glassN; j++) { Drawable gd = glass[j]; if (gd != null) gd.invalidateSelf(); }
             }
             float fi = clamp01(1f - q / 0.25f);                                // the preview hands over to the flying icons
-            if (!isBig && fi != lastFi && icon != null) { lastFi = fi; icon.setAlpha(iconA0 * fi); icon.invalidate(); }
+            if (!isBig && !handed && fi != lastFi && icon != null) { lastFi = fi; icon.setAlpha(iconA0 * fi); icon.invalidate(); }
             float ta = closing ? clamp01((p - 0.5f) * 2f) : p;               // header: open .40, close fast (.15)
             title.setAlpha(ta); dots.setAlpha(ta);
             float fa = clamp01(sFa.x), txt = clamp01((q - 0.5f) * 2f);       // TEXT_DELAY_PERCENT 0.5
@@ -1099,6 +1100,31 @@ final class CosFolder {
             snapshotGlass(); FADING = true;
             sBg.go(0); sIt.go(0); sFa.go(0);
             kick();
+        }
+
+        /**
+         * v90: the launcher is taking the home screen into another state (a swipe up from the bottom into Overview or
+         * the app drawer) while the panel is opening or open. The launcher's animation owns the workspace now, so the
+         * panel lets go of it exactly as it is on screen (no snap back to the saved alpha/scale mid-gesture), shows the
+         * folder icon again, and fades itself out instead of vanishing.
+         */
+        void handover() {
+            if (!showing) return;
+            for (int j = 0; j < wn; j++) {
+                View v = wv[j];
+                if (v != null && v.getLayerType() != wl[j]) v.setLayerType(wl[j], null);
+                wv[j] = null;
+            }
+            wn = 0; holdNs = 0;
+            handed = true;
+            if (icon != null) { icon.setAlpha(iconA0); icon.invalidate(); }
+            restoreReal();
+            if (needStart) { closeNow(true); return; }
+            Hook.log("cosf handover (launcher state change while open)");
+            close(true);
+            animate().cancel();
+            animate().alpha(0f).setDuration(180).setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .withEndAction(new Runnable() { @Override public void run() { if (showing && handed) closeNow(true); } }).start();
         }
 
         void closeNow(boolean fx) {

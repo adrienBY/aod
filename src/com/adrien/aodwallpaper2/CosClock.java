@@ -1,6 +1,7 @@
 package com.adrien.aodwallpaper2;
 
 import android.content.Context;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
@@ -110,6 +111,10 @@ final class CosClock {
     private final RectF tmp = new RectF();
     private final Matrix mx = new Matrix();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    // v89: material on the digits (own paint + shader: the clock is also drawn by the wallpaper thread). matK = 1 - doze, set per draw.
+    float matK;
+    private final Paint matP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private BitmapShader matSh; private int matId; private final Matrix matM = new Matrix();
     private Shader sMain, sRed;
     private float gt, gb; private boolean built;
     // last inputs
@@ -230,6 +235,27 @@ final class CosClock {
             }
         }
         fill.setShader(null);
+        if (matK > 0.004f && (a > 0 || ar > 0)) try { drawMat(cv, a, ar); } catch (Throwable t) { matK = 0; }
+    }
+
+    /** v89: the digits' material: one SRC_OVER overlay per digit path (grain anchored to the clock, so it never swims). */
+    private void drawMat(Canvas cv, int a, int ar) {
+        int id = Mat.id(Mat.CLOCK);
+        if (id == 0) return;
+        android.graphics.Bitmap b = Mat.bitmap(id);
+        if (b == null) return;
+        if (matSh == null || matId != id) { matSh = new BitmapShader(b, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT); matId = id; }
+        matM.setTranslate(Math.round(bounds.left), Math.round(bounds.top));
+        matSh.setLocalMatrix(matM);
+        matP.setShader(matSh);
+        float k = Mat.amt(Mat.CLOCK) * Math.min(1f, matK);
+        if (ar > 0) { matP.setAlpha(Math.round(ar * k)); cv.drawPath(glyph[0], matP); }
+        if (a > 0) {
+            matP.setAlpha(Math.round(a * k));
+            for (int i = 1; i < 4; i++) cv.drawPath(glyph[i], matP);
+            if (dotA > 0f) { matP.setAlpha(Math.round(a * k * dotA)); float r = dot.width() * 0.5f; cv.drawRoundRect(dot, r, r, matP); }
+        }
+        matP.setShader(null);
     }
 
     /** Text box top for a given text size (glyphs sit (ASC - 0.672) em lower). */
@@ -467,7 +493,7 @@ final class CosClock {
         cc.xs = lerp(Math.max(0.3f, Math.min(3f, Lucent.g("aodwp_cos_clock_xs", 1000) / 1000f)), 1f, Math.max(sm, u));
         cc.build(v.getContext(), dg, w, h, lerp(size, sizeS, sm), Math.max(Lucent.g("aodwp_cos_clock_dot", 1) == 1 ? 1f : 0f, Math.max(sm, u)), lerp(anchorBig, anchorSmall, sm), lerp(0.5f, 0f, sm),
             lerp(topBig, topSmall, sm), Lucent.g("aodwp_cos_clock_track", 0) / 1000f,
-            Lucent.g("aodwp_cos_clock_color", 0xFFF4F4F6), Lucent.g("aodwp_cos_clock_color2", 0xFFB4B8C1),
+            Tone.digits(null)[0], Tone.digits(null)[1],
             Tone.accent(null));
         if (cc == s.draw) {
             s.yTop = lerp(topBig, topSmall, sm);
@@ -641,6 +667,8 @@ final class CosClock {
             } catch (Throwable ignored) {}
             if (grow != 1f || growY != 1f) cv.scale(grow, growY == 1f ? grow : growY, s.draw.bounds.centerX(), s.draw.bounds.centerY());
             if (Math.abs(s.ySc - 1f) > 0.0005f) cv.scale(1f, s.ySc, 0f, s.yTop);
+            s.draw.matK = 1f - Math.max(0f, Math.min(1f, d));   // v89: material fades out towards the AOD
+            if (s.draw.matK > 0f && Mat.id(Mat.CLOCK) != 0) Mat.watch(v);
             if (!ClockFx.draw(v, cv, s, aMain, aRed, d, s.pxRange)) s.draw.draw(cv, aMain, aRed);
         } finally { cv.restoreToCount(save); }
         if (layer >= 0) { try { DepthClock.cut(v, cv, dep); } catch (Throwable t) { if (!cutErr) { cutErr = true; clog("depth cut: " + t); } } cv.restoreToCount(layer); }

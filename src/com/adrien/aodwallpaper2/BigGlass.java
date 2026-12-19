@@ -437,6 +437,7 @@ final class BigGlass {
             P.setShader(null); P.setStyle(Paint.Style.FILL);
             P.setColor(android.graphics.Color.argb(Math.round(255 * tintPct / 100f * ta), 255, 255, 255));
             cv.drawRect(h.r, P);
+            try { Mat.fill(cv, h.r, null, Mat.FOLD, ta, h.r.left, h.r.top, 1f, frostView); } catch (Throwable t) { Hook.log("bglass mat: " + t); }   // v89
             if (cHl > 0) {
                 P.setShader(h.hlG); P.setAlpha(Math.round(255 * cHl / 100f * ta));
                 cv.drawRect(h.r, P);

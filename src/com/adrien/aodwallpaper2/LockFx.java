@@ -40,7 +40,7 @@ final class LockFx {
     static boolean superWallpaper(View v) {
         try {
             WallpaperInfo wi = WallpaperManager.getInstance(v.getContext()).getWallpaperInfo();
-            return wi != null && wi.getPackageName() != null && (wi.getPackageName().startsWith("com.miui.miwallpaper") || "com.adrien.aodwallpaper2.LiveWall".equals(wi.getServiceName()));
+            return wi != null && wi.getPackageName() != null && wi.getPackageName().startsWith("com.miui.miwallpaper");
         } catch (Throwable t) { return false; }
     }
 

@@ -139,8 +139,14 @@ final class ClockEdit extends View {
         cc.build(getContext(), dg, w, h, s, st.get("aodwp_cos_clock_dot", 1) == 1 ? 1f : 0f,
             scr.left + (W / 2f + dx * dp) * k, 0.5f, scr.top + top * dp * k,
             st.get("aodwp_cos_clock_track", 0) / 1000f,
-            st.get("aodwp_cos_clock_color", 0xFFF4F4F6), st.get("aodwp_cos_clock_color2", 0xFFB4B8C1), accent());
+            digits()[0], digits()[1], accent());
         box.set(cc.bounds);
+    }
+
+    private int[] digits() {
+        int m = st.get("aodwp_cos_clock_main", -1);
+        if (st.get("aodwp_cos_clock_main_wp", 0) == 1) { try { return Tone.digits(getContext()); } catch (Throwable ignored) {} }
+        return m == -1 ? new int[]{st.get("aodwp_cos_clock_color", 0xFFF4F4F6), st.get("aodwp_cos_clock_color2", 0xFFB4B8C1)} : Tone.pair(m);
     }
 
     private int accent() {
