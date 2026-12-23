@@ -104,6 +104,7 @@ final class BigGlass {
         Bitmap sb; int sbW, sbH, sbPad; float sbDen;
     }
 
+    static int fails;                              // one bad frame draws the stock plate; the third turns this path off
     static volatile boolean RESUMED = true;
     static final WeakHashMap<View, H> HS = new WeakHashMap<>();
     static final Paint P = new Paint(Paint.ANTI_ALIAS_FLAG), SP = new Paint(Paint.FILTER_BITMAP_FLAG), FP = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -161,7 +162,7 @@ final class BigGlass {
                 }
             }
             envNormal = n;
-        } catch (Throwable t) { envBroken = true; envNormal = true; Hook.log("bglass env: " + t); }
+        } catch (Throwable t) { envBroken = true; envNormal = true; Hook.log("bglass env: ", t); }
     }
 
     // ---- ancestor walk: effective alpha (0 if anything is not visible) and "strongly scaled" flag; no allocation ----
@@ -260,7 +261,7 @@ final class BigGlass {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     if (broken || !on()) return;
                     try { if (draw(p.thisObject, (Canvas) p.args[0])) p.setResult(null); }
-                    catch (Throwable t) { broken = true; killAll(false); Hook.log("bglass draw: " + t); }
+                    catch (Throwable t) { if (++fails >= 3) broken = true; killAll(false); Hook.log("bglass draw " + fails + ": ", t); }
                 }
             });
             Class<?> la = XposedHelpers.findClassIfExists("com.android.launcher3.Launcher", cl);
@@ -309,7 +310,7 @@ final class BigGlass {
                 XposedBridge.hookAllMethods(fiv, "fastFinish", b1);
             }
             Hook.log("bglass hooked");
-        } catch (Throwable t) { Hook.log("bglass install: " + t); }
+        } catch (Throwable t) { Hook.log("bglass install: ", t); }
     }
 
     // ---- cached settings (refreshed every 300 ms) ----
@@ -351,7 +352,7 @@ final class BigGlass {
         // v121: own shader glass on static wallpapers, clipped to the plate path; white tint/highlight/rim from layers()
         if (ShaderGlass.on() && ShaderGlass.ready(c)) {
             if (cSh > 0 && !shadowBroken) {
-                try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: " + t); }
+                try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: ", t); }
             }
             int sc = cv.save();
             boolean ok;
@@ -367,7 +368,7 @@ final class BigGlass {
             int lr = Math.round(dp(c, cBlur));
             if (LiveBlur.track(h.key, v, cv, h.ri, h.corner, lr, 1f)) {
                 if (cSh > 0 && !shadowBroken) {
-                    try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: " + t); }
+                    try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: ", t); }
                 }
                 layers(cv, h, den, cTint, 1f, null, null);
                 if (!logged) { logged = true; Hook.log("bglass live layer r=" + h.r.toShortString()); }
@@ -376,7 +377,7 @@ final class BigGlass {
         }
         if (WallFrost.active(c)) {
             try { drawFrost(v, h, cv, c, den, now); return true; }
-            catch (Throwable t) { Hook.log("bglass frost: " + t); WallFrost.state = WallFrost.FAILED; }
+            catch (Throwable t) { Hook.log("bglass frost: ", t); WallFrost.state = WallFrost.FAILED; }
         }
 
         watch(v, h);
@@ -406,7 +407,7 @@ final class BigGlass {
 
         // 1) soft gray drop shadow, outside the plate only (cached bitmap)
         if (cSh > 0 && !shadowBroken) {
-            try { drawShadow(cv, h, den, now, ta, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: " + t); }
+            try { drawShadow(cv, h, den, now, ta, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: ", t); }
         }
 
         // 2) live blur of what's behind the window (wallpaper)
@@ -428,7 +429,7 @@ final class BigGlass {
                     b.draw(cv);
                     h.blurOn = true; blurred = true;
                 }
-            } catch (Throwable t) { blurBroken = true; killAll(false); Hook.log("bglass blur: " + t); }
+            } catch (Throwable t) { blurBroken = true; killAll(false); Hook.log("bglass blur: ", t); }
         } else if (h.blurOn) {
             try { if (h.st[0] != null) h.st[0].blur.setAlpha(0); } catch (Throwable ignored) {}
             h.blurOn = false;
@@ -444,7 +445,7 @@ final class BigGlass {
     static void drawFrost(View v, H h, Canvas cv, Context c, float den, long now) {
         watchFrost(v, h);
         if (cSh > 0 && !shadowBroken) {
-            try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: " + t); }
+            try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: ", t); }
         }
         layers(cv, h, den, 0f, 1f, v, null);
         if (!logged) { logged = true; Hook.log("bglass frost drawing tex=" + WallFrost.ready() + " r=" + h.r.toShortString()); }
@@ -457,13 +458,13 @@ final class BigGlass {
             cv.clipPath(h.path);
             if (frostView != null) {
                 boolean tex = false;
-                try { tex = WallFrost.drawTex(cv, frostView, h.lm, FP); } catch (Throwable t) { Hook.log("bglass tex: " + t); }
+                try { tex = WallFrost.drawTex(cv, frostView, h.lm, FP); } catch (Throwable t) { Hook.log("bglass tex: ", t); }
                 tintPct = tex ? cTint : cTintNb;
             }
             P.setShader(null); P.setStyle(Paint.Style.FILL);
             P.setColor(android.graphics.Color.argb(Math.round(255 * tintPct / 100f * ta), 255, 255, 255));
             cv.drawRect(h.r, P);
-            try { Mat.fill(cv, h.r, null, Mat.FOLD, ta, h.r.left, h.r.top, 1f, frostView); } catch (Throwable t) { Hook.log("bglass mat: " + t); }   // v89
+            try { Mat.fill(cv, h.r, null, Mat.FOLD, ta, h.r.left, h.r.top, 1f, frostView); } catch (Throwable t) { Hook.log("bglass mat: ", t); }   // v89
             if (cHl > 0) {
                 P.setShader(h.hlG); P.setAlpha(Math.round(255 * cHl / 100f * ta));
                 cv.drawRect(h.r, P);

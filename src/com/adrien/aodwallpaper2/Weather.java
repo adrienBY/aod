@@ -40,9 +40,14 @@ import java.util.Random;
 final class Weather {
     static final int LOCK = 1, HOME = 2;
     static int g(String k, int d) { return Lucent.g(k, d); }
+    /** An aodwp_wx* setting changed (settings thread): the idle layers look at it now. */
+    static void settingsChanged() {
+        for (Layer l : new Layer[]{lockF, homeF}) if (l != null) try { l.post(l.poll); } catch (Throwable ignored) {}
+    }
     static int mode() { int m = g("aodwp_wx", 0); return m >= 0 && m <= 3 ? m : 0; }
     static boolean on(int bit) { return mode() != 0 && (g("aodwp_wx_where", 3) & bit) != 0; }
     static boolean logged;
+    static void log(String s, Throwable t) { Hook.log("wx: " + s, t); }
     static void log(String s) { try { Hook.log("wx: " + s); } catch (Throwable ignored) {} }
 
     // ================================================================ lock screen (SystemUI)
@@ -62,7 +67,7 @@ final class Weather {
                     if (mode() != 0) log("bar state " + barState);
                 }
             });
-        } catch (Throwable t) { log("hook bar state: " + t); }
+        } catch (Throwable t) { log("hook bar state: ", t); }
         try {
             XposedHelpers.findAndHookMethod("com.android.systemui.shade.ShadeExpansionStateManager", cl, "onPanelExpansionChanged", float.class, boolean.class, boolean.class, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
@@ -73,17 +78,17 @@ final class Weather {
                     if (mode() != 0 && now - lastStateLog > 400) { lastStateLog = now; log("panel f=" + f + " exp=" + panelExp + " track=" + panelTrack + " bar=" + barState); }
                 }
             });
-        } catch (Throwable t) { log("hook panel: " + t); }
+        } catch (Throwable t) { log("hook panel: ", t); }
         try {   // Nothing's SystemUI runs the scene container: its SceneInteractor says what is really on screen
             de.robv.android.xposed.XposedBridge.hookAllConstructors(XposedHelpers.findClass("com.android.systemui.scene.domain.interactor.SceneInteractor", cl), new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) { sceneI = p.thisObject; log("scene interactor ok"); }
             });
-        } catch (Throwable t) { log("hook scene: " + t); }
+        } catch (Throwable t) { log("hook scene: ", t); }
         try {   // v91: the finger on the lock screen is an umbrella and a wiper
             de.robv.android.xposed.XposedBridge.hookAllMethods(XposedHelpers.findClass("com.android.systemui.shade.NotificationShadeWindowView", cl), "dispatchTouchEvent", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) { if (p.args.length > 0 && p.args[0] instanceof MotionEvent) touch(LOCK, (MotionEvent) p.args[0]); }
             });
-        } catch (Throwable t) { log("hook lock touch: " + t); }
+        } catch (Throwable t) { log("hook lock touch: ", t); }
         log("lock hooks ok");
     }
 
@@ -131,7 +136,7 @@ final class Weather {
             scFrom = from; scTo = to; scProg = Math.max(0f, Math.min(1f, prog)); scOver = ov.toString(); scKnown = true;
             String s = from + (to.isEmpty() ? "" : " -> " + to) + (scOver.isEmpty() ? "" : " + " + scOver.trim());
             if (!s.equals(scLogged) && mode() != 0) { scLogged = s; log("scene " + s); }
-        } catch (Throwable t) { scKnown = false; if (!"err".equals(scLogged)) { scLogged = "err"; log("scene read: " + t); } }
+        } catch (Throwable t) { scKnown = false; if (!"err".equals(scLogged)) { scLogged = "err"; log("scene read: ", t); } }
     }
     /** How much the bare lock screen (clock, corner buttons) is on screen, 0..1. */
     static float lockUiAmount() {
@@ -170,7 +175,7 @@ final class Weather {
             root.addView(f, new ViewGroup.LayoutParams(-1, -1));
             lockB = b; lockF = f;
             log("lock layers in " + root.getClass().getSimpleName());
-        } catch (Throwable t) { log("lock attach: " + t); }
+        } catch (Throwable t) { log("lock attach: ", t); }
     }
 
     static ViewGroup keyguardRoot(View v) {
@@ -217,14 +222,14 @@ final class Weather {
             Class<?> L = XposedHelpers.findClass("com.android.launcher3.Launcher", cl);
             XposedHelpers.findAndHookMethod(L, "onCreate", "android.os.Bundle", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    try { attachHome((Activity) p.thisObject); } catch (Throwable t) { log("home attach: " + t); }
+                    try { attachHome((Activity) p.thisObject); } catch (Throwable t) { log("home attach: ", t); }
                 }
             });
             XposedHelpers.findAndHookMethod(L, "onResume", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     if (p.thisObject != homeA) return;
                     homeResumed = true;
-                    try { if (homeF == null || homeF.getParent() == null) attachHome(homeA); if (homeF != null) homeF.kick(); } catch (Throwable t) { log("home resume: " + t); }
+                    try { if (homeF == null || homeF.getParent() == null) attachHome(homeA); if (homeF != null) homeF.kick(); } catch (Throwable t) { log("home resume: ", t); }
                 }
             });
             XposedHelpers.findAndHookMethod(Activity.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {   // v91: umbrella / wiper
@@ -240,7 +245,7 @@ final class Weather {
                 }
             });
             log("home hooks ok");
-        } catch (Throwable t) { log("home install: " + t); }
+        } catch (Throwable t) { log("home install: ", t); }
     }
 
     static void attachHome(Activity a) {
@@ -315,8 +320,9 @@ final class Weather {
             else if (front && mode() == 2 && on(bit)) GlassFx.idle(getContext(), Math.max(5, Math.min(100, g("aodwp_wx_amt", 55))), true);   // v95: same water on both screens
             if (front && !GlassFx.warmed && mode() == 2 && on(bit)) invalidate();
             if (front) GlassFx.maint();
-            else if (front && bit == LOCK && !aodOn && aodWanted()) invalidate();   // v91: wakes the AOD drops once; they schedule themselves
-            postDelayed(this, 120);
+            boolean idle = !on(bit) && vis <= 0f && !running();
+            removeCallbacks(this);
+            postDelayed(this, idle ? 2000 : 120);         // off: nothing to follow; settingsChanged() wakes it
         }};
         @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); if (front) { removeCallbacks(poll); postDelayed(poll, 120); } }
         @Override protected void onDetachedFromWindow() { removeCallbacks(poll); super.onDetachedFromWindow(); }
@@ -372,7 +378,7 @@ final class Weather {
         float fxPrev = -1f, fyPrev;
 
         @Override protected void onDraw(Canvas c) {
-            try { frame(c); } catch (Throwable t) { if (!err) { err = true; log((front ? "front" : "back") + " draw: " + t); } }
+            try { frame(c); } catch (Throwable t) { if (!err) { err = true; log((front ? "front" : "back") + " draw: ", t); } }
         }
 
         void frame(Canvas c) {
@@ -470,7 +476,7 @@ final class Weather {
                 if (cc.dotA > 0.5f && cc.dot.width() > 0) {
                     Ob o = s.ob(); o.key = 0x10010L; o.kind = 1; o.r.set(cc.dot); m.mapRect(o.r); o.col = 0xFFE6ECF4;
                 }
-            } catch (Throwable t) { if (!s.errObs) { s.errObs = true; log("clock obstacles: " + t); } }
+            } catch (Throwable t) { if (!s.errObs) { s.errObs = true; log("clock obstacles: ", t); } }
         }
         if (aodClockOnly) return;
         long now = SystemClock.uptimeMillis();
@@ -554,7 +560,7 @@ final class Weather {
             try {
                 Object root = XposedHelpers.callMethod(XposedHelpers.callMethod(cv, "getSemanticsOwner"), "getRootSemanticsNode");
                 walkSem(s, root, layer, dp, 0);
-            } catch (Throwable t) { if (!s.cmpErr) { s.cmpErr = true; log("compose scan: " + t); } }
+            } catch (Throwable t) { if (!s.cmpErr) { s.cmpErr = true; log("compose scan: ", t); } }
         }
         if (!s.cmpLogged && !s.cmp.isEmpty()) {
             s.cmpLogged = true;
@@ -640,7 +646,7 @@ final class Weather {
                 }
                 if (!s.homeClockLogged) { s.homeClockLogged = true; log("home clock obstacles at " + Math.round(s.obs.get(s.obsN - 1).r.left) + "," + Math.round(s.obs.get(s.obsN - 1).r.top)); }
             } else if (!s.homeClockLogged && hl == null) { s.homeClockLogged = true; log("home clock: no layer"); }
-        } catch (Throwable t) { if (!s.errObs) { s.errObs = true; log("home clock obstacles: " + t); } }
+        } catch (Throwable t) { if (!s.errObs) { s.errObs = true; log("home clock obstacles: ", t); } }
     }
 
     static void walkHome(Sim s, ViewGroup g, View layer, float dp, int depth) {
@@ -696,7 +702,7 @@ final class Weather {
         try {
             if (wxBg == null) { android.os.HandlerThread h = new android.os.HandlerThread("aodwp-wx", android.os.Process.THREAD_PRIORITY_BACKGROUND); h.start(); wxBg = new android.os.Handler(h.getLooper()); }
             wxBg.post(r);
-        } catch (Throwable t) { log("bg: " + t); }
+        } catch (Throwable t) { log("bg: ", t); }
     }
 
     static final Shader[] LIGHT = new Shader[3]; static final long[] LIGHT_AT = new long[3]; static final boolean[] LIGHT_BUSY = new boolean[3];
@@ -728,7 +734,7 @@ final class Weather {
                     Matrix m = new Matrix(); m.setScale(W / w, H / h); sh.setLocalMatrix(m);
                     LIGHT[bit] = sh; LIGHT_BM[bit] = b;
                     log("light map " + (bit == LOCK ? "lock" : "home") + " " + w + "x" + h + (src == null ? " (colours)" : ""));
-                } catch (Throwable t) { log("light map: " + t); }
+                } catch (Throwable t) { log("light map: ", t); }
                 finally { LIGHT_BUSY[bit] = false; }
             }});
         }
@@ -755,7 +761,7 @@ final class Weather {
             d.setBounds((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2);
             d.draw(cc);
             return b;
-        } catch (Throwable t) { log("light wallpaper: " + t); return null; }
+        } catch (Throwable t) { log("light wallpaper: ", t); return null; }
     }
     static Shader flatLight;
     static Shader flatLight() { if (flatLight == null) flatLight = new LinearGradient(0, 0, 0, 1, 0xB3C8DCF0, 0xB3C8DCF0, Shader.TileMode.CLAMP); return flatLight; }
@@ -770,7 +776,7 @@ final class Weather {
                     Bitmap b = Bitmap.createBitmap(LightMap.mist(MIST_N, 11), MIST_N, MIST_N, Bitmap.Config.ARGB_8888).extractAlpha();
                     mistTex = new BitmapShader(b, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
                     mistSh = new BitmapShader(b, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
-                } catch (Throwable t) { log("mist: " + t); }
+                } catch (Throwable t) { log("mist: ", t); }
             }});
         }
         return mistSh;
@@ -814,7 +820,7 @@ final class Weather {
         if (farSh != null || farBroken) return farSh;
         if (android.os.Build.VERSION.SDK_INT < 33) { farBroken = true; return null; }
         try { farSh = new android.graphics.RuntimeShader(FAR_AGSL); log("far rain on the GPU"); }
-        catch (Throwable t) { farBroken = true; log("far rain shader unavailable: " + t); }
+        catch (Throwable t) { farBroken = true; log("far rain shader unavailable: ", t); }
         return farSh;
     }
 
@@ -941,7 +947,7 @@ final class Weather {
     static android.graphics.RuntimeShader atmShader() {
         if (atmSh != null || atmBroken || android.os.Build.VERSION.SDK_INT < 33) return atmSh;
         try { atmSh = new android.graphics.RuntimeShader(ATMOS_AGSL); log("atmosphere on the GPU"); }
-        catch (Throwable t) { atmBroken = true; log("atmosphere shader: " + t); }
+        catch (Throwable t) { atmBroken = true; log("atmosphere shader: ", t); }
         return atmSh;
     }
     static Shader mistTex;   // the mist bitmap with no matrix, sampled by the atmosphere shader
@@ -950,7 +956,7 @@ final class Weather {
         if (dropSh != null || dropBroken) return dropSh;
         if (android.os.Build.VERSION.SDK_INT < 34) { dropBroken = true; return null; }
         try { dropSh = new android.graphics.RuntimeShader(DROP_AGSL); log("refractive drops on the GPU"); }
-        catch (Throwable t) { dropBroken = true; log("drop shader unavailable: " + t); }
+        catch (Throwable t) { dropBroken = true; log("drop shader unavailable: ", t); }
         return dropSh;
     }
     static boolean refractOn() { return g("aodwp_wx_refract", 1) == 1; }
@@ -961,42 +967,6 @@ final class Weather {
     static final Bitmap[] WALL_FULL = new Bitmap[3];
     static boolean snapBroken; static int snapFails;
     static final java.util.concurrent.Executor BG_EX = new java.util.concurrent.Executor() { public void execute(Runnable r) { bg(r); } };
-    /** At most ~3 captures a second, only while there's water to refract. */
-    static void requestSnap(View v, final int bit, final float W, final float H) {
-        if (snapBroken || android.os.Build.VERSION.SDK_INT < 34) return;
-        long now = SystemClock.uptimeMillis();
-        if (SNAP_BUSY[bit] || now - SNAP_AT[bit] < 320) return;
-        SNAP_AT[bit] = now; SNAP_BUSY[bit] = true;
-        try {
-            final int w = Math.max(8, Math.round(W)), h = Math.max(8, Math.round(H));
-            Bitmap cap = SNAP_CAP[bit];
-            if (cap == null || cap.getWidth() != w || cap.getHeight() != h) { cap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); SNAP_CAP[bit] = cap; }
-            final Bitmap fcap = cap;
-            android.view.PixelCopy.Request req = android.view.PixelCopy.Request.Builder.ofWindow(v).setDestinationBitmap(cap).build();
-            android.view.PixelCopy.request(req, BG_EX, new java.util.function.Consumer<android.view.PixelCopy.Result>() {
-                public void accept(android.view.PixelCopy.Result r) {
-                    try {
-                        if (r.getStatus() != android.view.PixelCopy.SUCCESS) {
-                            if (++snapFails > 20) { snapBroken = true; log("scene capture keeps failing (" + r.getStatus() + "): plain drops"); }
-                            return;
-                        }
-                        snapFails = 0;
-                        int k = SNAP_I[bit] ^ 1;
-                        Bitmap comp = SNAP_COMP[bit][k];
-                        if (comp == null || comp.getWidth() != w || comp.getHeight() != h) { comp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); SNAP_COMP[bit][k] = comp; }
-                        Canvas cc = new Canvas(comp);
-                        Bitmap wall = WALL_FULL[bit];
-                        if (wall != null) cc.drawBitmap(wall, null, new RectF(0, 0, w, h), null); else cc.drawColor(0xFF0A0F16);
-                        cc.drawBitmap(fcap, 0, 0, null);
-                        BitmapShader sh = new BitmapShader(comp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                        Matrix m = new Matrix(); m.setScale(W / w, H / h); sh.setLocalMatrix(m);
-                        SNAP[bit] = sh; SNAP_I[bit] = k;
-                    } catch (Throwable t) { log("scene capture: " + t); }
-                    finally { SNAP_BUSY[bit] = false; }
-                }
-            });
-        } catch (Throwable t) { SNAP_BUSY[bit] = false; if (++snapFails > 5) { snapBroken = true; log("scene capture unavailable: " + t); } }
-    }
     static final android.graphics.BlurMaskFilter[] SHADOW_BLUR = new android.graphics.BlurMaskFilter[4];
     static android.graphics.BlurMaskFilter shadowBlur(float r) {
         int i = r < 1.5f ? 0 : r < 2.5f ? 1 : r < 4f ? 2 : 3;
@@ -1428,7 +1398,7 @@ final class Weather {
                     d.setBounds((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2); d.draw(cc);
                     wallSmall = b; return b;
                 }
-            } catch (Throwable t) { log("glass wallpaper: " + t); }
+            } catch (Throwable t) { log("glass wallpaper: ", t); }
             wallSmall = null;
             return null;
         }
@@ -1584,7 +1554,7 @@ final class Weather {
                     mp.setShader(as); mp.setAlpha(255); c.drawRect(0, 0, W, H, mp); mp.setShader(null);
                     c.restore();
                     return;
-                } catch (Throwable e) { atmBroken = true; atmSh = null; log("atmosphere: " + e); c.restore(); }
+                } catch (Throwable e) { atmBroken = true; atmSh = null; log("atmosphere: ", e); c.restore(); }
             }
             // wet grade: the scene goes a little darker, cooler and flatter while it rains
             pt.setShader(null); pt.setStyle(Paint.Style.FILL); pt.setDither(true); mp.setDither(true);
@@ -1626,7 +1596,7 @@ final class Weather {
                         mp.setShader(fs); mp.setAlpha(255);
                         c.drawRect(0, 0, W, H, mp);
                         mp.setShader(null);
-                    } catch (Throwable e) { farBroken = true; farSh = null; r.cpuFar = true; log("far rain shader: " + e); }
+                    } catch (Throwable e) { farBroken = true; farSh = null; r.cpuFar = true; log("far rain shader: ", e); }
                 } else if (r.nA > 0) {
                     int n = 0; lnBuf(r.nA * 4);
                     for (int i = 0; i < r.nA; i++) { ln[n++] = r.aX[i]; ln[n++] = r.aY[i]; ln[n++] = r.aX[i] - r.aVX[i] * 0.02f; ln[n++] = r.aY[i] - r.aV[i] * 0.02f; }
@@ -1653,7 +1623,7 @@ final class Weather {
                 rp.setShader(dropSh);
                 rf.set(x - rx, y - ry, x + rx, y + ry);
                 c.drawOval(rf, rp);
-            } catch (Throwable t) { dropBroken = true; dropSh = null; refr = false; log("drop draw: " + t); }
+            } catch (Throwable t) { dropBroken = true; dropSh = null; refr = false; log("drop draw: ", t); }
         }
         void waterDrop(Canvas c, float x, float y, float rx, float ry, boolean aod) { waterDrop(c, x, y, rx, ry, aod, 0f, 1f, -9f); }
         /** tp narrows the top (teardrop / pendant neck), cb and ct cut it flat at the contact line (in radii from the centre). */
@@ -1697,7 +1667,7 @@ final class Weather {
             }
             pt.setStrokeCap(Paint.Cap.ROUND);
             refr = !aod && refractOn() && SNAP[bit] != null && dropShader() != null;
-            if (refr) { try { dropSh.setInputShader("scene", SNAP[bit]); dropSh.setInputShader("env", lp.getShader() != null ? lp.getShader() : flatLight()); dropSh.setFloatUniform("px", 1f / dens); dropSh.setFloatUniform("alpha", 1f); } catch (Throwable t) { dropBroken = true; dropSh = null; refr = false; log("drop shader: " + t); } }
+            if (refr) { try { dropSh.setInputShader("scene", SNAP[bit]); dropSh.setInputShader("env", lp.getShader() != null ? lp.getShader() : flatLight()); dropSh.setFloatUniform("px", 1f / dens); dropSh.setFloatUniform("alpha", 1f); } catch (Throwable t) { dropBroken = true; dropSh = null; refr = false; log("drop shader: ", t); } }
             for (int j = 0; j < r.nB; j++) {
                 float rr = RainSim.beadR(r.bM[j]), x = r.bX[j];
                 if (r.bH[j] >= 0) { float ry = rr * (1.15f + Math.min(1.0f, r.bH[j] * 0.6f)); waterDrop(c, x, r.bY[j] + ry * 0.7f, rr, ry, aod, 0.75f, 1f, -0.7f); }   // pendant

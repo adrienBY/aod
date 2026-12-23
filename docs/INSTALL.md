@@ -37,4 +37,7 @@ v119 uses a tighter digit pitch than earlier builds, so the same size gives a na
 adb shell "su -c 'cat /data/adb/lspd/log/modules_*.log'" | grep AODWP29
 ```
 
+Detailed lines are written only with the diagnostic log on: `settings put global aodwp_debug 1` (or "Diagnostic Log" in the
+settings screen). Errors are always there.
+
 Screenshots: `adb exec-out screencap -p > shot.png`. Lock-screen tests need the phone unlocked by hand.

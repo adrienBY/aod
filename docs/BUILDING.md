@@ -13,10 +13,10 @@ with apktool and signed with uber-apk-signer. There is no Gradle project.
 | `APKTOOL` | `apktool.jar` (2.12.1 used) |
 | `UAS` | `uber-apk-signer.jar` |
 | `KEYSTORE`, `KS_ALIAS`, `KS_PASS` (`KS_KEY_PASS`) | signing key |
-| `ASSETS_DIR`, `LIBS_DIR`, `EXTRA_JARS` | optional, see [assets/README.md](../assets/README.md) |
+| `ASSETS_DIR`, `LIBS_DIR`, `RES_DIR`, `EXTRA_JARS` | optional, see [assets/README.md](../assets/README.md) |
 
 ```
-build/build.sh v120            # -> out/v120.apk
+build/build.sh v160            # -> out/v160.apk
 ```
 
 Use the **same signing key for every build**: `adb install -r` rejects an APK signed with a different key, and the

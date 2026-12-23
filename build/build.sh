@@ -14,6 +14,7 @@
 # Optional:
 #   ASSETS_DIR    extra assets folder (default: ./assets); see assets/README.md
 #   LIBS_DIR      native libs, arch folders inside (e.g. arm64-v8a/)  -> lib/
+#   RES_DIR       extra Android resources (icons)               -> res/
 #   EXTRA_JARS    colon-separated jars merged into classes.dex
 #   SCOPE         comma list of recommended-scope packages
 set -euo pipefail
@@ -43,6 +44,7 @@ cp "$W/classes.dex" "$P/"
 echo "$ENTRY" > "$P/assets/xposed_init"
 [ -d "$ASSETS_DIR" ] && cp -r "$ASSETS_DIR"/. "$P/assets/"
 [ -n "${LIBS_DIR:-}" ] && mkdir -p "$P/lib" && cp -r "$LIBS_DIR"/. "$P/lib/"
+[ -n "${RES_DIR:-}" ] && cp -r "$RES_DIR"/. "$P/res/"
 sed "s/AOD Wallpaper Hook v2/$LABEL/" "$ROOT/manifest/AndroidManifest.xml" > "$P/AndroidManifest.xml"
 printf '<?xml version="1.0" encoding="utf-8"?><resources><string name="app_name">%s</string><string-array name="module_scope">%s</string-array></resources>' \
   "$LABEL" "$(for s in ${SCOPE//,/ }; do printf '<item>%s</item>' "$s"; done)" > "$P/res/values/strings.xml"

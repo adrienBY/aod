@@ -29,25 +29,29 @@ tools/
   pc/                            PowerShell helpers for a Windows PC with adb
 ```
 
-Git history holds source snapshots tagged `v66 v70 v76 v77d v77j v87h v97 v119`.
+Git history holds source snapshots tagged `v66 v70 v76 v77d v77j v87h v97 v119 v158 v159`.
 
 ## Source map
 
 | Area | Classes |
 |---|---|
-| Entry, settings UI, logging | `Hook` (all hooks), `Picker` (settings screen), `Probe`, `Frame` (frame pacing), `OSpring` |
-| Lock → AOD → wake timeline | `WallDim`, `WallClock`, `ShadeDim`, `Stage`, `Scene`, `Curtain` (older, switchable), `LockFx` |
-| Lock clock | `CosClock` (variable font, stretch springs), `ClockDigits` (generated outline digits), `ClockEdit`, `ClockGlass`, `ClockFx`, `FxRender`, `DepthClock` (depth-matted clock) |
+| Entry point | `Hook` (package dispatch, SystemUI hooks, logging) |
+| Per-process hooks | `Home` + `Fx` (launcher), `Sys` + `Shot` + `EKey` (system_server: power press, sleep, hardware key), `Wp` + `AodDim` (super wallpapers), `Lucent` (Nothing's frosted surfaces) |
+| Shared services | `Cfg` (settings cache), `Frame` (frame pacing), `OSpring`, `WpCrop` (wallpaper crop on screen), `Probe` (diagnostics) |
+| Settings screen | `Picker`, `ClockEdit` |
+| Lock → AOD → wake timeline | `WallDim`, `WallClock`, `ShapeMorph`, `ShadeDim`, `Stage`, `Scene`, `LockFx`, `Curtain` (older, off by default) |
+| Lock clock | `Clock` (hooks), `CosClock` (variable font, stretch springs), `Adapt` (colours from the wallpaper), `ClockDigits` (generated outlines), `ClockGlass`, `ClockFx`, `FxRender`, `DepthClock` |
+| Lock widgets | `LockWidgets` |
 | Home clock and unlock | `HomeClock`, `CosUnlock`, `HyperUnlock`, `HyperTrans` (launcher open/close springs) |
 | Home folders and icons | `CosFolder`, `HyperIcons`, `Tone` |
-| Glass and materials | `Glass`, `BigGlass`, `HyperGlass`, `GlassFx`, `WallFrost`, `Mat`, `MatGen` |
-| Weather | `Weather`, `RainSim`, `LightMap`, `SceneLight` |
-| Misc | `FpDrop` (fingerprint unlock animation), `EKey` (hardware key), `WpCrop` |
+| Glass and materials | `ShaderGlass` (static wallpaper), `LiveBlur` (live wallpaper), `BigGlass`, `HyperGlass`, `WallFrost` (wallpaper textures), `Mat`, `MatGen` |
+| Weather | `Weather`, `RainSim`, `Glass` + `GlassFx` (water on the screen), `LightMap`, `SceneLight` |
+| Fingerprint | `Fp`, `FpDrop` (off by default) |
 
 ## Status
 
-`v119` is the newest source. The last version tested on the phone is `v112e`; `v113` to `v119` were built but
-not yet installed (see `docs/CHANGELOG.md`).
+`v159` is the newest source. It is a cleanup and performance build: compiled, **not yet tested on the phone**.
+`v158` is the last build that ran on it. See `docs/CHANGELOG.md`.
 
 ## What is not in this repo
 

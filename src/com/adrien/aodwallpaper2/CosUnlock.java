@@ -239,7 +239,7 @@ class CosUnlock {
             final Runnable go = new Runnable() { public void run() {
                 if (started[0]) return; started[0] = true; HyperUnlock.pendingIn = false;
                 try { start(); }
-                catch (Throwable t) { Hook.log("cosunlock start: " + t); HyperUnlock.inActive = false; try { cancel(); } catch (Throwable e) { } }   // never leave the home hidden
+                catch (Throwable t) { Hook.log("cosunlock start: ", t); HyperUnlock.inActive = false; try { cancel(); } catch (Throwable e) { } }   // never leave the home hidden
             }};
             if (root.hasWindowFocus()) { go.run(); return true; }
             final android.view.ViewTreeObserver.OnWindowFocusChangeListener[] l = new android.view.ViewTreeObserver.OnWindowFocusChangeListener[1];
@@ -257,7 +257,7 @@ class CosUnlock {
             }}, Lucent.g("aodwp_cos_unlock_wait", 120));   // v44: was the 1.5 s focus timeout (icons came in late)
             return true;
         } catch (Throwable t) {
-            Hook.log("cosunlock in: " + t);
+            Hook.log("cosunlock in: ", t);
             try { cancel(); } catch (Throwable e) { }
             return false;
         }
@@ -270,7 +270,7 @@ class CosUnlock {
         va.setDuration(TOTAL_MS);
         va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override public void onAnimationUpdate(ValueAnimator a) {
-                try { frame(a.getAnimatedFraction() * TOTAL_MS); } catch (Throwable e) { Hook.log("cosunlock tick: " + e); }
+                try { frame(a.getAnimatedFraction() * TOTAL_MS); } catch (Throwable e) { Hook.log("cosunlock tick: ", e); }
             }
         });
         va.addListener(new AnimatorListenerAdapter() {
@@ -309,7 +309,7 @@ class CosUnlock {
                             r.setAlpha(q * q);
                             if (Lucent.g("aodwp_cos_lock_blur", 0) == 0) setFx(r, 0);
                         }
-                    } catch (Throwable e) { Hook.log("cosunlock out tick: " + e); }
+                    } catch (Throwable e) { Hook.log("cosunlock out tick: ", e); }
                 }
             });
             va.addListener(new AnimatorListenerAdapter() {
@@ -321,7 +321,7 @@ class CosUnlock {
             Hook.log("cosunlock out (reverse, " + dur + " ms)");
             return true;
         } catch (Throwable t) {
-            Hook.log("cosunlock out: " + t);
+            Hook.log("cosunlock out: ", t);
             try { cancel(); } catch (Throwable e) { }
             return false;
         }

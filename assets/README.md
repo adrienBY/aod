@@ -9,6 +9,7 @@ at them when you build, see `docs/BUILDING.md`):
 |---|---|---|
 | ColorOS/OxygenOS icon-pack glyphs (`uxm_*.png`) | `assets/` | used by the home icon plates (`HyperIcons`) |
 | App/wallpaper icons (`*_icon.webp`, `*_press.webp`) | `assets/` | folder and tile artwork |
+| `OPPOSans4.0No.ttf` | `assets/` | text of the lock widgets |
 | `OPPOBigClock06.ttf` | `assets/` | optional alternative clock face |
 | `da2s_q8.onnx` | `assets/` | depth model for the depth clock (`DepthClock`) |
 | `libonnxruntime.so`, `libonnxruntime4j_jni.so` | `LIBS_DIR/arm64-v8a/` | ONNX Runtime for the depth model |

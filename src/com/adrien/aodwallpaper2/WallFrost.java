@@ -36,7 +36,6 @@ final class WallFrost {
     // plus the live offset the launcher sends to the WM, so the shader glass samples exactly what is behind it on every page
     static volatile Bitmap bmPan; static volatile float panW, panH;   // displayed size in screen px
     static volatile float xo = 0.5f, yo = 0.5f; static volatile int offGen;                   // v121: unblurred 1/16 texture, blurred live by ShaderGlass
-    static volatile Bitmap bmFull;                    // v154: the whole wallpaper bitmap, <= 384 px (the glaze, mapped like SystemUI)
     static volatile Bitmap bmIco;                     // v82: same texture, blurred at the icon tiles' strength (aodwp_cos_tile_blur)
     static volatile int builtIco = -1;
     static volatile float zoom;                       // last WallpaperManager.setWallpaperZoomOut value seen in this process
@@ -48,7 +47,7 @@ final class WallFrost {
     static final Matrix MM = new Matrix(), INV = new Matrix(), T = new Matrix();
     static final float[] V = new float[9];
     static long modeT; static boolean modeV = true;
-    static long zkT; static float zk;
+    static float zk;
 
     static boolean mode() {
         long n = android.os.SystemClock.uptimeMillis();
@@ -75,14 +74,14 @@ final class WallFrost {
             };
             IntentFilter f = new IntentFilter(Intent.ACTION_WALLPAPER_CHANGED);
             try { app.registerReceiver(r, f, 2); } catch (Throwable t) {
-                try { app.registerReceiver(r, f); } catch (Throwable t2) { Hook.log("wallfrost receiver: " + t2); }
+                try { app.registerReceiver(r, f); } catch (Throwable t2) { Hook.log("wallfrost receiver: ", t2); }
             }
             try {
                 wm.addOnColorsChangedListener(new WallpaperManager.OnColorsChangedListener() {
                     @Override public void onColorsChanged(android.app.WallpaperColors colors, int which) { rebuild("colors"); }
                 }, MAIN);
-            } catch (Throwable t) { Hook.log("wallfrost colors: " + t); }
-        } catch (Throwable t) { Hook.log("wallfrost init: " + t); }
+            } catch (Throwable t) { Hook.log("wallfrost colors: ", t); }
+        } catch (Throwable t) { Hook.log("wallfrost init: ", t); }
         rebuild("init");
     }
 
@@ -100,7 +99,7 @@ final class WallFrost {
                     } catch (Throwable ignored) {}
                 }
             });
-        } catch (Throwable t) { Hook.log("wallfrost offset hook: " + t); }
+        } catch (Throwable t) { Hook.log("wallfrost offset hook: ", t); }
         try {
             XposedBridge.hookAllMethods(WallpaperManager.class, "setWallpaperZoomOut", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
@@ -114,7 +113,7 @@ final class WallFrost {
                     } catch (Throwable ignored) {}
                 }
             });
-        } catch (Throwable t) { Hook.log("wallfrost zoom hook: " + t); }
+        } catch (Throwable t) { Hook.log("wallfrost zoom hook: ", t); }
     }
 
     static void rebuild(String why) {
@@ -124,7 +123,7 @@ final class WallFrost {
         Thread th = new Thread(new Runnable() {
             @Override public void run() {
                 try { Thread.sleep(150); if (my != gen) return; build(c, my); }
-                catch (Throwable t) { state = FAILED; Hook.log("wallfrost build: " + t); BigGlass.invalidateAll(); }
+                catch (Throwable t) { state = FAILED; Hook.log("wallfrost build: ", t); BigGlass.invalidateAll(); }
             }
         }, "wallfrost");
         th.setPriority(Thread.MIN_PRIORITY + 1);
@@ -140,11 +139,6 @@ final class WallFrost {
         int sw = Math.min(dm.widthPixels, dm.heightPixels), sh = Math.max(dm.widthPixels, dm.heightPixels);
         Bitmap src = fetch(wm);
         if (src == null) { state = FAILED; Hook.log("wallfrost: no wallpaper bitmap"); BigGlass.invalidateAll(); return; }
-        try {
-            int fw = src.getWidth(), fh = src.getHeight(); float fk = Math.max(1f, Math.max(fw, fh) / 384f);
-            bmFull = Bitmap.createScaledBitmap(src, Math.max(1, Math.round(fw / fk)), Math.max(1, Math.round(fh / fk)), true);
-            Hook.log("wallfrost: full copy " + bmFull.getWidth() + "x" + bmFull.getHeight() + " of " + fw + "x" + fh);
-        } catch (Throwable t) { bmFull = null; }
         int tw = Math.max(8, sw / 8), th = Math.max(8, sh / 8);
         // v83: the part the WM shows: its wallpaper crop (not the whole file) at the launcher's offset
         int iw = src.getWidth(), ih = src.getHeight();
@@ -153,7 +147,7 @@ final class WallFrost {
         int cw = Math.min(iw - cx, Math.round(vr[2])), ch = Math.min(ih - cy, Math.round(vr[3]));
         Bitmap pan = null; float pw = sw, ph = sh;
         try {
-            android.graphics.Rect r = WpCrop.crop(c, WallpaperManager.FLAG_SYSTEM, iw, ih, sw, sh);
+            android.graphics.Rect r = WpCrop.crop(c, WallpaperManager.FLAG_SYSTEM, 0, iw, ih, sw, sh);
             int rx = Math.max(0, r.left), ry = Math.max(0, r.top), rw = Math.min(iw - rx, r.width()), rh = Math.min(ih - ry, r.height());
             float sc = Math.max(sw / (float) rw, sh / (float) rh);
             pw = rw * sc; ph = rh * sc;
@@ -165,7 +159,7 @@ final class WallFrost {
             }
             pan = Bitmap.createScaledBitmap(pc, pxw, pxh, true);
             if (pc != src && pc != pan) pc.recycle();
-        } catch (Throwable t) { Hook.log("wallfrost pan: " + t); pan = null; }
+        } catch (Throwable t) { Hook.log("wallfrost pan: ", t); pan = null; }
         Bitmap cur = Bitmap.createBitmap(src, cx, cy, Math.max(1, cw), Math.max(1, ch));
         if (cur != src) src.recycle();
         while (cur.getWidth() >= tw * 2 && cur.getHeight() >= th * 2) {      // stepwise halving = clean downscale
@@ -206,8 +200,8 @@ final class WallFrost {
 
     static Bitmap fetch(WallpaperManager wm) {
         Drawable d = null;
-        try { d = wm.getDrawable(); } catch (Throwable t) { Hook.log("wallfrost getDrawable: " + t); }
-        if (d == null) { try { d = wm.peekDrawable(); } catch (Throwable t) { Hook.log("wallfrost peekDrawable: " + t); } }
+        try { d = wm.getDrawable(); } catch (Throwable t) { Hook.log("wallfrost getDrawable: ", t); }
+        if (d == null) { try { d = wm.peekDrawable(); } catch (Throwable t) { Hook.log("wallfrost peekDrawable: ", t); } }
         Bitmap b = null;
         if (d instanceof BitmapDrawable) b = ((BitmapDrawable) d).getBitmap();
         if (b == null && d != null) {
@@ -223,7 +217,7 @@ final class WallFrost {
                 java.lang.reflect.Method m = WallpaperManager.class.getMethod("getBitmapAsUser", int.class, boolean.class, int.class);
                 int uid = (Integer) android.os.UserHandle.class.getMethod("myUserId").invoke(null);
                 b = (Bitmap) m.invoke(wm, uid, Boolean.FALSE, 1);
-            } catch (Throwable t) { Hook.log("wallfrost getBitmapAsUser: " + t); }
+            } catch (Throwable t) { Hook.log("wallfrost getBitmapAsUser: ", t); }
         }
         if (b == null) return null;
         if (b.getConfig() == Bitmap.Config.HARDWARE || !b.isMutable() && b.getConfig() != Bitmap.Config.ARGB_8888) {

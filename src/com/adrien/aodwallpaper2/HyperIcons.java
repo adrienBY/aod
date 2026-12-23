@@ -219,7 +219,7 @@ class HyperIcons {
 
     // ---- pre-warm: glyph + tile for an item before it is ever drawn / animated ----
     static final java.util.HashSet<String> INFLIGHT = new java.util.HashSet<>();
-    static Field fIconSizeF; static boolean iconSizeTried;
+    static Field fIconSizeF;
     /** Loads the glyph of item tag and renders its tile for icons of boundsPx (0 = glyph only) in the background. */
     static void warm(Object tag, int boundsPx) {
         try {
@@ -298,7 +298,7 @@ class HyperIcons {
             Class<?> btv = XposedHelpers.findClassIfExists("com.android.launcher3.BubbleTextView", cl);
             if (fb == null || btv == null) { Hook.log(TAG + "classes missing fb=" + fb + " btv=" + btv); return; }
             try { fDisplay = btv.getDeclaredField("mDisplay"); fDisplay.setAccessible(true); }
-            catch (Throwable t) { Hook.log(TAG + "no mDisplay: " + t); }
+            catch (Throwable t) { Hook.log(TAG + "no mDisplay: ", t); }
             try { mGetScale = fb.getMethod("getAnimatedScale"); } catch (Throwable t) { Hook.log(TAG + "no getAnimatedScale"); }
             try { mGetBadge = fb.getMethod("getBadge"); } catch (Throwable t) { Hook.log(TAG + "no getBadge"); }
             XposedBridge.hookMethod(fb.getDeclaredMethod("draw", Canvas.class), new XC_MethodHook() {
@@ -359,7 +359,7 @@ class HyperIcons {
                                 } catch (Throwable t) { err("recycle", t); }
                             }
                         });
-                    } catch (Throwable t) { Hook.log(TAG + "safety net: " + t); }
+                    } catch (Throwable t) { Hook.log(TAG + "safety net: ", t); }
                     Hook.log(TAG + "floating icon hook ok");
                 }
                 // pre-warm the glyph (and tile) as soon as a launcher icon is bound to its item
@@ -376,9 +376,9 @@ class HyperIcons {
                             } catch (Throwable t) { err("warmhook", t); }
                         }
                     });
-                } catch (Throwable t) { Hook.log(TAG + "warm hook: " + t); }
-            } catch (Throwable t) { Hook.log(TAG + "floating icon: " + t); }
-        } catch (Throwable t) { Hook.log(TAG + "install: " + t); }
+                } catch (Throwable t) { Hook.log(TAG + "warm hook: ", t); }
+            } catch (Throwable t) { Hook.log(TAG + "floating icon: ", t); }
+        } catch (Throwable t) { Hook.log(TAG + "install: ", t); }
     }
 
     // ---- flyer bookkeeping / visibility safety net ----
@@ -403,7 +403,7 @@ class HyperIcons {
     }
 
     static int errs;
-    static void err(String w, Throwable t) { if (errs++ < 6) Hook.log(TAG + w + ": " + t); }
+    static void err(String w, Throwable t) { if (errs++ < 6) Hook.log(TAG + w + ": ", t); }
 
     // Which display types get glass.
     static boolean displayOk(int d) {

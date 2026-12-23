@@ -68,7 +68,7 @@ final class ClockFx {
             return draw0(v, cv, s, aMain, aRed, d, pxRange);
         } catch (Throwable t) {
             dead = true;
-            Hook.log("cos clock fx off: " + t);
+            Hook.log("cos clock fx off: ", t);
             return false;
         }
     }
@@ -161,7 +161,7 @@ final class ClockFx {
             if (s.fxActive || s.wAnim || s.animating) SceneLight.busyUntil = now + 500;   // no capture while it moves
             BOXN[0] = b.left - cl; BOXN[1] = b.top - ct; BOXN[2] = b.right - cl; BOXN[3] = b.bottom - ct;
             RuntimeShader ls = null;
-            try { ls = SceneLight.effect(v, cl, ct, s.pos, BOXN); } catch (Throwable e) { Hook.log("scene light fx: " + e); }
+            try { ls = SceneLight.effect(v, cl, ct, s.pos, BOXN); } catch (Throwable e) { Hook.log("scene light fx: ", e); }
             if (ls != null) {
                 RenderEffect le = RenderEffect.createRuntimeShaderEffect(ls, "content");
                 eff = eff == null ? le : RenderEffect.createChainEffect(le, eff);

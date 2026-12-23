@@ -106,7 +106,7 @@ final class LockFx {
             Hook.log("lockfx out oos=" + oos + " black=" + toBlack);
             return true;
         } catch (Throwable t) {
-            Hook.log("lockfx out: " + t);
+            Hook.log("lockfx out: ", t);
             reset();
             return false;
         }
@@ -128,7 +128,7 @@ final class LockFx {
             }
             View d = decor;
             if (d != null && bgSaved) { d.setBackground(decorBg); }
-        } catch (Throwable t) { Hook.log("lockfx reset: " + t); }
+        } catch (Throwable t) { Hook.log("lockfx reset: ", t); }
         bgSaved = false; decorBg = null; active = false; lastBlur = -1;
     }
 }

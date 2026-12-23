@@ -504,6 +504,8 @@ public class Picker extends Activity {
         LinearLayout fx = group(home, "Effects", "Settings apply within a second. Long-press any control to put it back to its default.");
         dWx = navRow(fx, Tile.CLOUD, 0xFF32ADE6, "Weather", new Runnable() { public void run() { push(weatherPage()); } });
         dMat = navRow(fx, Tile.WEAVE, 0xFFA2845E, "Materials", new Runnable() { public void run() { push(materialsPage()); } });
+        LinearLayout dg = group(home, "Advanced", "Writes detailed status lines to the LSPosed log. Errors are logged either way.");
+        switchRow(dg, "Diagnostic Log", "aodwp_debug", 0, null);
         LinearLayout rs = group(home, null, null);
         actionRow(rs, "Reset All Settings", RED, new Runnable() { public void run() {
             confirm("Reset all settings?", "Every setting in this app goes back to its default.", "Reset All", new Runnable() { public void run() {
@@ -596,12 +598,8 @@ public class Picker extends Activity {
         sliderRow(st, "Glass Edge", "aodwp_cos_clock_glass_rim", 55, 0, 100, PCT);
         sliderRow(st, "Edge Width", "aodwp_cos_clock_glass_w", 50, 10, 200, RAW);
 
-        LinearLayout gz = group(p, "Adaptive & Glaze", "For the Adaptive style. Glaze shows the wallpaper frosted through the digits, like ColorOS 17, on the AOD, lock and home clocks.");
-        switchRow(gz, "Glaze", "aodwp_cos_adapt_glaze", 1, null);
-        sliderRow(gz, "Wallpaper Detail", "aodwp_cos_adapt_glaze_t", 71, 0, 200, PCT);
-        sliderRow(gz, "Frost", "aodwp_cos_adapt_glaze_frost", 31, 5, 150, RAW);
-        sliderRow(gz, "Edge Glow", "aodwp_cos_adapt_glaze_rim", 7, 0, 50, PCT);
-        sliderRow(gz, "Digit Opacity", "aodwp_cos_adapt_glaze_a", 90, 30, 100, PCT);
+        LinearLayout gz = group(p, "Adaptive", "For the Adaptive style: the digits take their colour from the wallpaper.");
+        sliderRow(gz, "Digit Opacity", "aodwp_cos_adapt_alpha", 90, 30, 100, PCT);
         sliderRow(gz, "Dark Digit Opacity", "aodwp_cos_adapt_alpha_dark", 93, 30, 100, PCT);
         sliderRow(gz, "Light Sweep", "aodwp_cos_adapt_sweep", 60, 0, 100, PCT);
         sliderRow(gz, "Halo", "aodwp_cos_adapt_shadow", 0, 0, 200, PCT);
@@ -698,8 +696,8 @@ public class Picker extends Activity {
         colorRow(ic, "Colour", "aodwp_fp_color", -1, 0xFFFFFFFF);
         matRow(ic, Mat.FP, "Material");
         LinearLayout sz = group(p, "Size", null);
-        sliderRow(sz, "Ring", "aodwp_fp_size", 1000, 500, 1400, PERMILLE);
-        sliderRow(sz, "Icon", "aodwp_fp_icon_scale", 120, 60, 200, PCT);
+        sliderRow(sz, "Ring", "aodwp_fp_size", 700, 500, 1400, PERMILLE);
+        sliderRow(sz, "Icon", "aodwp_fp_icon_scale", 100, 60, 200, PCT);
         reg(new Runnable() { public void run() { if (put("aodwp_fp_style", 1)) { sel = 1; paintCards(); } } });
         resetRow(p, "Fingerprint Settings");
         p.onShow = new Runnable() { public void run() { for (AnimatedImageDrawable a : anims) a.start(); } };

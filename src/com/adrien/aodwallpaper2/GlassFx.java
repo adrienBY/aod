@@ -79,6 +79,7 @@ final class GlassFx {
     static int moving;
     static float lastAlpha = -1f, lastBend = -1f, lastWall = -1f; static int lastLx, lastLy; static boolean soft;
 
+    static void log(String s, Throwable t) { Hook.log("wx: glass: " + s, t); }
     static void log(String s) { Weather.log("glass: " + s); }
 
     /** The one glass of this process, sized to the display so lock and home agree. */
@@ -98,7 +99,7 @@ final class GlassFx {
 
     /** Off-screen: keep the water going on the shared clock (cheap; no drawing). */
     static void idle(Context c, int I, boolean on) {
-        try { glass(c).advance(System.nanoTime(), I, on); } catch (Throwable t) { log("idle: " + t); }
+        try { glass(c).advance(System.nanoTime(), I, on); } catch (Throwable t) { log("idle: ", t); }
     }
 
     static boolean usable(Context c) {
@@ -118,7 +119,7 @@ final class GlassFx {
 
     static RuntimeShader shader() {
         if (sh == null && !broken) {
-            try { sh = new RuntimeShader(AGSL); log("on the GPU"); } catch (Throwable t) { broken = true; log("shader: " + t); }
+            try { sh = new RuntimeShader(AGSL); log("on the GPU"); } catch (Throwable t) { broken = true; log("shader: ", t); }
         }
         return sh;
     }
@@ -163,7 +164,7 @@ final class GlassFx {
             lastAlpha = al; lastWall = wl; lastBend = bd; lastLx = LOC[0]; lastLy = LOC[1]; soft = false;
             if (!shown) { shown = true; log("drawing on " + hostV.getClass().getSimpleName() + " " + hostV.getWidth() + "x" + hostV.getHeight()); }
             return true;
-        } catch (Throwable t) { broken = true; log("apply: " + t); clear(); return false; }
+        } catch (Throwable t) { broken = true; log("apply: ", t); clear(); return false; }
     }
 
     /** A bitmap covering the screen (any size) as a shader in screen pixels, offset into the host's coordinates. */
@@ -222,6 +223,6 @@ final class GlassFx {
             Paint p = new Paint(); p.setColor(0x01000000); c.drawRect(0, 0, 1, 1, p);
             warming = true; layer.postInvalidateOnAnimation();
             return true;
-        } catch (Throwable t) { warmed = true; warming = false; log("warm: " + t); return false; }
+        } catch (Throwable t) { warmed = true; warming = false; log("warm: ", t); return false; }
     }
 }

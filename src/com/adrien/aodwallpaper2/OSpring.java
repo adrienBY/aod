@@ -41,5 +41,4 @@ final class OSpring implements TimeInterpolator {
     /** OxygenOS "Alpha_Spring" (panoramic AOD scene): stiffness 320, critically damped. */
     static final OSpring ALPHA = new OSpring(320, 1.0);
     /** OxygenOS "Scale_Spring_screen-on" used by PanoramicScreenOffAnimFromUnlock: stiffness 110, default damping 1.15. */
-    static final OSpring SCALE = new OSpring(110, 0);
 }

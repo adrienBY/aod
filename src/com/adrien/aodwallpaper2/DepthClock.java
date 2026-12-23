@@ -71,7 +71,7 @@ final class DepthClock {
         if (c == null) return;
         try { android.provider.Settings.Global.putString(c.getContentResolver(), "aodwp_clock_depth_status",
                 new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + "  " + st); }
-        catch (Throwable t) { Hook.log("depth status: " + t); }
+        catch (Throwable t) { Hook.log("depth status: ", t); }
     }
 
     static String params() {
@@ -89,7 +89,7 @@ final class DepthClock {
         Context c = sctx;
         if (b == null || e == null || c == null) return null;
         DisplayMetrics dm = c.getResources().getDisplayMetrics();
-        return WpCrop.crop(c, WpCrop.which(e), b.getWidth(), b.getHeight(), Math.min(dm.widthPixels, dm.heightPixels), Math.max(dm.widthPixels, dm.heightPixels));
+        return WpCrop.crop(c, WpCrop.which(e), b.getGenerationId(), b.getWidth(), b.getHeight(), Math.min(dm.widthPixels, dm.heightPixels), Math.max(dm.widthPixels, dm.heightPixels));
     }
 
     // ---------- draw side (UI thread) ----------
@@ -219,7 +219,7 @@ final class DepthClock {
                     in.readFully(bytes);
                     m = a8(bytes, w, hh);
                 } finally { in.close(); }
-            } catch (Throwable t) { Hook.log("depth cache read: " + t); m = null; }
+            } catch (Throwable t) { Hook.log("depth cache read: ", t); m = null; }
         }
         boolean cached = m != null;
         if (m == null) {
@@ -230,7 +230,7 @@ final class DepthClock {
                 if (old != null) for (File f : old) if (f.getName().startsWith("aodwp_depth_") && !f.equals(cache)) f.delete();
                 java.io.DataOutputStream os = new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(cache)));
                 try { os.writeInt(m.getWidth()); os.writeInt(m.getHeight()); os.write(lastBytes); } finally { os.close(); }
-            } catch (Throwable t) { Hook.log("depth cache write: " + t); }
+            } catch (Throwable t) { Hook.log("depth cache write: ", t); }
         }
         fr.recycle();
         maskCrop = cr; mask = m; maskSrc = b; maskKey = pk; readyAt = 0;
@@ -293,7 +293,7 @@ final class DepthClock {
                     HashMap<String, String> xo = new HashMap<>();
                     xo.put("intra_op_num_threads", String.valueOf(Math.max(1, g("aodwp_clock_depth_thr", 2))));
                     o.addXnnpack(xo);
-                } catch (Throwable e) { Hook.log("depth xnnpack: " + e); }
+                } catch (Throwable e) { Hook.log("depth xnnpack: ", e); }
             }
             long t0 = SystemClock.uptimeMillis();
             try { sess = env.createSession(model, o); }

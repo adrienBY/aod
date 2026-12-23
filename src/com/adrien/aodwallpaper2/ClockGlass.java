@@ -72,7 +72,7 @@ final class ClockGlass {
                 frostOf = wall;
                 Hook.log("clock glass: frost " + tw + "x" + th + " in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
                 try { WallDim.pump(); } catch (Throwable ignored) {}
-            } catch (Throwable t) { frostBmp = null; frostOf = wall; Hook.log("clock glass frost: " + t); }
+            } catch (Throwable t) { frostBmp = null; frostOf = wall; Hook.log("clock glass frost: ", t); }
             finally { frostBusy = false; }
         }}, "aodwp-frost").start();
     }
@@ -196,6 +196,6 @@ final class ClockGlass {
             RP.setColor(android.graphics.Color.argb(Math.max(0, Math.min(255, ra)), 255, 255, 255));
             for (int i = 0; i < 4; i++) if ((sc.mask >> i & 1) != 0) c.drawPath(GP[i], RP);
             return true;
-        } catch (Throwable t) { err = true; Hook.log("glass fx: " + t); return false; }
+        } catch (Throwable t) { err = true; Hook.log("glass fx: ", t); return false; }
     }
 }

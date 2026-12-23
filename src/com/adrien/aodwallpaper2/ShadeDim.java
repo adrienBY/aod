@@ -63,7 +63,7 @@ final class ShadeDim {
                     }
                 }
             }
-        } catch (Throwable t) { Hook.log("shadedim root: " + t); }
+        } catch (Throwable t) { Hook.log("shadedim root: ", t); }
         return null;
     }
 
@@ -107,7 +107,7 @@ final class ShadeDim {
                     try { WallDim.wake("screen on"); } catch (Throwable ignored) {}
                 }
             }, f);
-        } catch (Throwable t) { Hook.log("shadedim reg: " + t); }
+        } catch (Throwable t) { Hook.log("shadedim reg: ", t); }
     }
 
     /** Scene start: 0 -> dim on the OxygenOS alpha spring, same t0 and duration as the home fade. */
@@ -172,11 +172,11 @@ final class ShadeDim {
     /** Doze machine reached the AOD: Nothing's own AOD dim fades in now (~130 ms) -> fade ours out in step. */
     static void onDoze(String st) {
         try { Probe.doze(st); } catch (Throwable ignored) {}
-        try { Curtain.onDoze(st); } catch (Throwable t) { Hook.log("curtain doze: " + t); }
+        try { Curtain.onDoze(st); } catch (Throwable t) { Hook.log("curtain doze: ", t); }
         if (!"DOZE_AOD".equals(st)) return;
-        try { WallClock.onDoze(); } catch (Throwable t) { Hook.log("wclock doze: " + t); }
+        try { WallClock.onDoze(); } catch (Throwable t) { Hook.log("wclock doze: ", t); }
         long ms = Math.max(0, Lucent.g("aodwp_scene_dim_aod_ms", 150));
-        try { Scene.fadeMaskOut(ms); } catch (Throwable t) { Hook.log("shadedim mask: " + t); }
+        try { Scene.fadeMaskOut(ms); } catch (Throwable t) { Hook.log("shadedim mask: ", t); }
         if (!active()) return;
         Hook.log("shadedim: DOZE_AOD -> fade out over " + ms + " ms");
         go(level, 0f, SystemClock.uptimeMillis() + Math.max(0, Lucent.g("aodwp_scene_dim_aod_delay", 0)), ms, OUT);
@@ -205,11 +205,11 @@ final class ShadeDim {
                 inval();
                 if (anim) Choreographer.getInstance().postFrameCallback(this);
                 else { pumping = false; Hook.log("shadedim: settled at " + level); }
-            } catch (Throwable t) { pumping = false; anim = false; Hook.log("shadedim frame: " + t); }
+            } catch (Throwable t) { pumping = false; anim = false; Hook.log("shadedim frame: ", t); }
         }
     };
 
     static void inval() {
-        try { apply(); } catch (Throwable t) { Hook.log("shadedim apply: " + t); }
+        try { apply(); } catch (Throwable t) { Hook.log("shadedim apply: ", t); }
     }
 }

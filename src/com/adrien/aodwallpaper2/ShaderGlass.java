@@ -33,7 +33,7 @@ import java.util.WeakHashMap;
  */
 final class ShaderGlass {
     static int g(String k, int d) { return Lucent.g(k, d); }
-    static volatile boolean broken;
+    static volatile boolean broken; static int fails;   // a failed draw falls back for that frame; the third disables
     static boolean on() { return !broken && g("aodwp_sglass", 1) == 1 && android.os.Build.VERSION.SDK_INT >= 33; }
     /** Static-wallpaper texture available (else: use the system blur path). */
     static boolean ready(android.content.Context c) {
@@ -164,7 +164,7 @@ final class ShaderGlass {
             watch(v);
             if (!logged) { logged = true; Hook.log("sglass drawing b=" + b.toShortString() + " tex=" + tex.getWidth() + "x" + tex.getHeight() + " pan=" + pan + " xo=" + WallFrost.xo + " sigma=" + sigma); }
             return true;
-        } catch (Throwable t) { broken = true; Hook.log("sglass: " + t); return false; }
+        } catch (Throwable t) { if (++fails >= 3) broken = true; RS = null; BS = null; Hook.log("sglass " + fails + ": ", t); return false; }
     }
 
     // ---- keep the sampled background in place while the surface moves: re-record when its window transform changes ----
@@ -185,7 +185,7 @@ final class ShaderGlass {
                     if (WallFrost.moved(v, l) | off) v.invalidate();
                 }
                 TMP.clear();
-            } catch (Throwable t) { Hook.log("sglass pre: " + t); }
+            } catch (Throwable t) { Hook.log("sglass pre: ", t); }
             return true;
         }
     };

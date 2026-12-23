@@ -32,7 +32,7 @@ final class HomeClock {
             Class<?> L = XposedHelpers.findClass("com.android.launcher3.Launcher", cl);
             XposedHelpers.findAndHookMethod(L, "onCreate", "android.os.Bundle", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    try { attach((Activity) p.thisObject); } catch (Throwable t) { Hook.log("hclock attach: " + t); }
+                    try { attach((Activity) p.thisObject); } catch (Throwable t) { Hook.log("hclock attach: ", t); }
                 }
             });
             XposedHelpers.findAndHookMethod(L, "onResume", new XC_MethodHook() {
@@ -42,7 +42,7 @@ final class HomeClock {
                         if (l != null && l.a == p.thisObject) l.resumed();
                         // v102: switched on while the launcher was running -> create it now (was only done in onCreate)
                         else if (g((Activity) p.thisObject, "aodwp_cos_hclock", 0) == 1) attach((Activity) p.thisObject);
-                    } catch (Throwable t) { Hook.log("hclock resume: " + t); }
+                    } catch (Throwable t) { Hook.log("hclock resume: ", t); }
                 }
             });
             XposedHelpers.findAndHookMethod(L, "onPause", new XC_MethodHook() {      // v109: an app or recents on top
@@ -52,16 +52,15 @@ final class HomeClock {
             });
             XposedHelpers.findAndHookMethod(L, "onDestroy", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
-                    try { Layer l = layer; if (l != null && l.a == p.thisObject) { l.detach(); layer = null; } } catch (Throwable t) { Hook.log("hclock destroy: " + t); }
+                    try { Layer l = layer; if (l != null && l.a == p.thisObject) { l.detach(); layer = null; } } catch (Throwable t) { Hook.log("hclock destroy: ", t); }
                 }
             });
             Hook.log("hclock hooks ok");
-        } catch (Throwable t) { Hook.log("hclock install: " + t); }
+        } catch (Throwable t) { Hook.log("hclock install: ", t); }
     }
 
-    static int g(Context c, String k, int d) {
-        try { return android.provider.Settings.Global.getInt(c.getContentResolver(), k, d); } catch (Throwable t) { return d; }
-    }
+    /** Direct read: these follow values SystemUI published a moment ago, before the cache's observer may have run. */
+    static int g(Context c, String k, int d) { return Cfg.direct(c, k, d); }
 
     static java.lang.reflect.Method method(Class<?> c, String n, Class<?>... pt) {
         for (Class<?> k = c; k != null; k = k.getSuperclass())
@@ -178,14 +177,13 @@ final class HomeClock {
             sAlphaHome = g(c, "aodwp_cos_hclock_alpha", la) / 255f;
             sAlphaRedHome = g(c, "aodwp_cos_hclock_red_alpha", la) / 255f;
             setVisibility(on ? VISIBLE : GONE);
-            try { if (on) Glaze.prepare(getContext()); } catch (Throwable ignored) {}   // v151: frost before the first show
         }
 
         void register() {
             timeRx = new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent i) {
                     try { if (Intent.ACTION_TIME_TICK.equals(i.getAction())) refresh(false); else refresh(true); }
-                    catch (Throwable t) { Hook.log("hclock tick: " + t); }
+                    catch (Throwable t) { Hook.log("hclock tick: ", t); }
                 }
             };
             IntentFilter tf = new IntentFilter(Intent.ACTION_TIME_TICK);
@@ -195,6 +193,7 @@ final class HomeClock {
                 @Override public void onReceive(Context c, Intent i) {
                     try {
                         String act = i.getAction();
+                        kgAt = 0;
                         boolean wp = g(a, "aodwp_wclock_unlock", 1) == 1;
                         if (WallClockHand.ACTION.equals(act)) { if (i.getBooleanExtra("ask", false)) { report(vis()); return; } onHand(i.getLongExtra("at", 0L)); return; }
                         if (Home.ACTION_OUT.equals(act)) {
@@ -224,7 +223,7 @@ final class HomeClock {
                                 unpark(220);
                             } else morphTo(1f, sMorphMs, g(a, "aodwp_cos_hclock_delay", 0));
                         }
-                    } catch (Throwable t) { Hook.log("hclock home: " + t); }
+                    } catch (Throwable t) { Hook.log("hclock home: ", t); }
                 }
             };
             IntentFilter hf = new IntentFilter(Home.ACTION_OUT); hf.addAction(Home.ACTION_IN); hf.addAction(WallClockHand.ACTION);
@@ -244,13 +243,30 @@ final class HomeClock {
         /** Launcher resumed: if no unlock broadcast arrives soon, settle at the home pose. */
         /** v110: the clock is on screen for the user: shown, opaque, its page, and no keyguard over the launcher. */
         boolean vis() { return on && lastAlpha > 0.5f && Math.abs(lastTx) < 2f && isShown() && !kgLocked(); }
+        /** Is the keyguard up? A call into system_server, asked on every launcher frame: one answer serves 100 ms, and a
+         *  frame that used a cached one is checked again afterwards (the last frame of an animation must not keep it). */
+        boolean kgVal, kgPosted; long kgAt;
         boolean kgLocked() {
-            try { return ((android.app.KeyguardManager) a.getSystemService(Context.KEYGUARD_SERVICE)).isKeyguardLocked(); }
-            catch (Throwable t) { return false; }
+            long now = android.os.SystemClock.uptimeMillis();
+            if (kgAt != 0 && now - kgAt < 100) {
+                if (!kgPosted) { kgPosted = true; postDelayed(KG_CHECK, 120); }
+                return kgVal;
+            }
+            try { kgVal = ((android.app.KeyguardManager) a.getSystemService(Context.KEYGUARD_SERVICE)).isKeyguardLocked(); }
+            catch (Throwable t) { kgVal = false; }
+            kgAt = now;
+            return kgVal;
         }
+        final Runnable KG_CHECK = new Runnable() { public void run() {
+            kgPosted = false; kgAt = 0;
+            boolean vn = vis();
+            if (vn != visNow) report(vn);
+        } };
         void resumed() {
+            kgAt = 0;
+            Cfg.reload();                                  // changes made while the launcher was in the background
             refresh(true);
-            postDelayed(new Runnable() { public void run() { report(vis()); } }, 80);   // v110: always tell (state is per process)
+            postDelayed(new Runnable() { public void run() { kgAt = 0; report(vis()); } }, 80);   // v110: always tell (state is per process)
             postDelayed(new Runnable() { public void run() {
                 if (morph < 1f && (anim == null || !anim.isRunning())) morphTo(1f, sMorphMs, 0);
                 if (parked && (handAnim == null || !handAnim.isStarted()) && android.os.SystemClock.uptimeMillis() - parkedAt > 1500) unpark(220);
@@ -302,7 +318,7 @@ final class HomeClock {
             try {
                 a.sendBroadcast(new Intent(WallClockHand.STATE).setPackage("com.android.systemui").putExtra("kind", "state")
                     .putExtra("vis", vis).addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
-            } catch (Throwable t) { Hook.log("hclock report: " + t); }
+            } catch (Throwable t) { Hook.log("hclock report: ", t); }
         }
         /** Answer HOME_IN: is the clock on screen right now (page, launcher state), and its page offset. */
         void reply() {
@@ -318,11 +334,11 @@ final class HomeClock {
                     ty = ws.getTranslationY();
                     vis = Math.abs(tx) < 2f && Math.abs(ty) < 2f;
                 }
-            } catch (Throwable t) { Hook.log("hclock reply: " + t); }
+            } catch (Throwable t) { Hook.log("hclock reply: ", t); }
             try {
                 a.sendBroadcast(new Intent(WallClockHand.STATE).setPackage("com.android.systemui")
                     .putExtra("vis", vis).putExtra("tx", tx).putExtra("ty", ty).addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
-            } catch (Throwable t) { Hook.log("hclock reply send: " + t); }
+            } catch (Throwable t) { Hook.log("hclock reply send: ", t); }
             Hook.log("hclock: parked for the wallpaper unlock, on screen=" + vis + " tx=" + tx + " ty=" + ty);
         }
 
@@ -341,7 +357,7 @@ final class HomeClock {
             va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
                 @Override public void onAnimationUpdate(ValueAnimator x) {
                     morph = (Float) x.getAnimatedValue();
-                    try { if (rebuild()) invalidate(); } catch (Throwable t) { Hook.log("hclock morph: " + t); }
+                    try { if (rebuild()) invalidate(); } catch (Throwable t) { Hook.log("hclock morph: ", t); }
                 }
             });
             anim = va; va.start();
@@ -367,18 +383,7 @@ final class HomeClock {
 
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
             super.onLayout(changed, l, t, r, b);
-            try { if (rebuild()) invalidate(); } catch (Throwable e) { Hook.log("hclock layout: " + e); }
-        }
-
-        // v151: the home clock through the shared Glaze entry point (screen canvas = inverse of the view chain)
-        private final android.graphics.Matrix gzS = new android.graphics.Matrix(), gzZ = new android.graphics.Matrix();
-        boolean glaze(Canvas cv, float am, float ar) {
-            if (!Glaze.on()) return false;
-            WallFrost.chain(this, gzS);
-            if (!gzS.invert(gzZ)) return false;
-            boolean ok = Glaze.draw(cv, gzZ, clock, am, ar, getContext());
-            if (ok && !Glaze.ready(getContext())) postInvalidateDelayed(250);
-            return ok;
+            try { if (rebuild()) invalidate(); } catch (Throwable e) { Hook.log("hclock layout: ", e); }
         }
 
         @Override protected void onDraw(Canvas cv) {
@@ -386,8 +391,8 @@ final class HomeClock {
             try {
                 if (clock.matK > 0f) Mat.watch(this);      // v104: redraw once the material bitmap is generated
                 float am = CosClock.lerp(sAlphaLock, sAlphaHome, morph), ar = CosClock.lerp(sAlphaLock, sAlphaRedHome, morph);
-                if (!glaze(cv, am, ar)) clock.draw(cv, am, ar); }
-            catch (Throwable t) { if (!errLogged) { errLogged = true; Hook.log("hclock draw: " + t); } }
+                clock.draw(cv, am, ar); }
+            catch (Throwable t) { if (!errLogged) { errLogged = true; Hook.log("hclock draw: ", t); } }
         }
 
         @Override protected void onAttachedToWindow() {
@@ -423,7 +428,7 @@ final class HomeClock {
                 boolean vn = on && show && Math.abs(tx) < 2f && Math.abs(ty) < 2f && handMul > 0.5f && !kgLocked();   // v109: tell SystemUI
                 if (vn != visNow) report(vn);
                 applyAlpha(page);
-            } catch (Throwable t) { if (!errLogged) { errLogged = true; Hook.log("hclock frame: " + t); } }
+            } catch (Throwable t) { if (!errLogged) { errLogged = true; Hook.log("hclock frame: ", t); } }
             return true;
         }
 

@@ -24,28 +24,48 @@ import java.util.List;
 final class WpCrop {
     private WpCrop() {}
 
-    private static int kW, kH, kBw, kBh, kWhich;
-    private static long kT;
-    private static Rect kR;
-    private static boolean logged, apiFail;
+    /** One cached crop. Looked up by wallpaper, bitmap (size + generation) and screen; a new wallpaper is a new bitmap. */
+    private static final class Crop { int which, gen, bw, bh, W, H; volatile Rect r; volatile long at; volatile boolean busy; }
+    private static final Crop[] CROPS = new Crop[6];
+    private static int next;
+    private static volatile boolean apiFail;
 
-    static Context ctx() {
-        try { return (Context) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null); }
-        catch (Throwable t) { return null; }
+    /**
+     * The shown part of a bw x bh wallpaper bitmap on a W x H display, in bitmap pixels.
+     * The system calls behind it (crop hints, the file's bitmap header) take milliseconds and this runs inside wallpaper
+     * frames: only the first frame of a new bitmap waits for them. Later the cached crop is used at once and, when it is
+     * older than 3 s, checked again on another thread. gen = the bitmap's generation id, 0 when the caller has none. (Until v158 the first frame of every lock / unlock paid for it.)
+     */
+    static Rect crop(Context c, int which, int gen, int bw, int bh, int W, int H) {
+        Crop k = null;
+        synchronized (CROPS) {
+            for (Crop x : CROPS) if (x != null && x.which == which && x.gen == gen && x.bw == bw && x.bh == bh && x.W == W && x.H == H) { k = x; break; }
+            if (k == null) {
+                k = new Crop(); k.which = which; k.gen = gen; k.bw = bw; k.bh = bh; k.W = W; k.H = H;
+                k.r = compute(c, k); k.at = SystemClock.uptimeMillis();
+                CROPS[next] = k; next = (next + 1) % CROPS.length;
+                return k.r;
+            }
+        }
+        if (SystemClock.uptimeMillis() - k.at > 3000 && !k.busy) {
+            if (gen == 0) { k.r = compute(c, k); k.at = SystemClock.uptimeMillis(); return k.r; }   // no bitmap identity (background work): must be right
+            k.busy = true;
+            final Crop f = k; final Context fc = c;
+            Thread th = new Thread(new Runnable() { @Override public void run() {
+                try { f.r = compute(fc, f); } finally { f.at = SystemClock.uptimeMillis(); f.busy = false; }
+            } }, "aodwp-crop");
+            th.setPriority(Thread.MIN_PRIORITY + 1);
+            th.start();
+        }
+        return k.r;
     }
 
-    /** The shown part of a bw x bh wallpaper bitmap on a W x H display, in bitmap pixels. */
-    static synchronized Rect crop(Context c, int which, int bw, int bh, int W, int H) {
-        long now = SystemClock.uptimeMillis();
-        if (kR != null && kW == W && kH == H && kBw == bw && kBh == bh && kWhich == which && now - kT < 3000) return kR;
-        Rect r = null; String src = "api";
-        if (c != null && !apiFail) r = api(c, which, bw, bh, W, H);
-        if (r == null) { r = fallback(bw, bh, W, H); src = "fallback"; }
-        if (!r.equals(kR) || !logged) {
-            logged = true;
-            Hook.log("wallpaper crop (" + src + ", which " + which + "): bitmap " + bw + "x" + bh + " screen " + W + "x" + H + " -> " + r.toShortString());
-        }
-        kR = r; kW = W; kH = H; kBw = bw; kBh = bh; kWhich = which; kT = now;
+    private static Rect compute(Context c, Crop k) {
+        Rect r = c != null && !apiFail ? api(c, k.which, k.bw, k.bh, k.W, k.H) : null;
+        boolean api = r != null;
+        if (!api) r = fallback(k.bw, k.bh, k.W, k.H);
+        if (!r.equals(k.r)) Hook.log("wallpaper crop (" + (api ? "api" : "fallback") + ", which " + k.which + "): bitmap " + k.bw + "x" + k.bh
+            + " screen " + k.W + "x" + k.H + " -> " + r.toShortString());
         return r;
     }
 
@@ -81,7 +101,7 @@ final class WpCrop {
             return r.isEmpty() ? null : r;
         } catch (Throwable t) {
             apiFail = true;
-            Hook.log("wallpaper crop api: " + t + " (using the default crop)");
+            Hook.log("wallpaper crop api: ", t, " (using the default crop)");
             return null;
         }
     }
@@ -117,12 +137,12 @@ final class WpCrop {
      */
     static void map(Object e, Rect surf, int W, int H, float xo, float yo, float[] out) {
         float sw = surf.width(), sh = surf.height();
-        int bw = (int) sw, bh = (int) sh;
+        int bw = (int) sw, bh = (int) sh, gen = 0;
         try {
             android.graphics.Bitmap b = (android.graphics.Bitmap) de.robv.android.xposed.XposedHelpers.getObjectField(e, "mBitmap");
-            if (b != null && !b.isRecycled()) { bw = b.getWidth(); bh = b.getHeight(); }
+            if (b != null && !b.isRecycled()) { bw = b.getWidth(); bh = b.getHeight(); gen = b.getGenerationId(); }
         } catch (Throwable ignored) {}
-        Rect r = crop(ctx(), which(e), bw, bh, W, H);
+        Rect r = crop(Lucent.ctx(), which(e), gen, bw, bh, W, H);
         float kx = sw / bw, ky = sh / bh;
         float fl = r.left * kx, ft = r.top * ky, fw = r.width() * kx, fh = r.height() * ky;
         float sc = Math.max(W / fw, H / fh);
@@ -139,10 +159,9 @@ final class WpCrop {
     static float[] visible(Context c, int which, int bw, int bh, int W, int H, Object e) {
         float xo = 0.5f, yo = 0.5f;
         if (e != null) {
-            try { xo = de.robv.android.xposed.XposedHelpers.getFloatField(e, "mPendingXOffset"); } catch (Throwable ignored) {}
-            try { yo = de.robv.android.xposed.XposedHelpers.getFloatField(e, "mPendingYOffset"); } catch (Throwable ignored) {}
+            xo = LockWidgets.fget(e, "mPendingXOffset", 0.5f, 0); yo = LockWidgets.fget(e, "mPendingYOffset", 0.5f, 1);
         }
-        Rect r = crop(c, which, bw, bh, W, H);
+        Rect r = crop(c, which, 0, bw, bh, W, H);
         float sc = Math.max(W / (float) r.width(), H / (float) r.height());
         float vw = W / sc, vh = H / sc;
         return new float[] { r.left + xo * Math.max(0f, r.width() - vw), r.top + yo * Math.max(0f, r.height() - vh), vw, vh };

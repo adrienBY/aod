@@ -39,6 +39,7 @@ final class Mat {
     static Handler bg;
     static final Handler MAIN = new Handler(Looper.getMainLooper());
 
+    static void log(String s, Throwable t) { Hook.log("mat: " + s, t); }
     static void log(String s) { try { Hook.log("mat: " + s); } catch (Throwable ignored) {} }
 
     /** Overlay tile for a material: made synchronously off the main thread, or queued (null for now) on it. */
@@ -63,14 +64,14 @@ final class Mat {
             log(MatGen.NAMES[id] + " ready in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
             MAIN.post(new Runnable() { public void run() { redraw(); } });
             return b;
-        } catch (Throwable t) { log("make " + id + ": " + t); return null; }
+        } catch (Throwable t) { log("make " + id + ": ", t); return null; }
     }
     static void async(final int id) {
         synchronized (BUSY) { if (BUSY[id]) return; BUSY[id] = true; }
         try {
             if (bg == null) { HandlerThread ht = new HandlerThread("aodwp-mat", android.os.Process.THREAD_PRIORITY_BACKGROUND); ht.start(); bg = new Handler(ht.getLooper()); }
             bg.post(new Runnable() { public void run() { make(id); } });
-        } catch (Throwable t) { log("async: " + t); }
+        } catch (Throwable t) { log("async: ", t); }
     }
     /** Starts making the materials the settings ask for, so they are ready before the first draw needs them. */
     static void prewarm(int... where) { for (int w : where) { int i = id(w); if (i > 0 && BMP[i] == null) async(i); } }

@@ -194,6 +194,7 @@ class FpDrop {
     static java.lang.reflect.Member meth; static Object thiz; static Object[] args;
     static boolean excludeWarned;
 
+    static void log(String s, Throwable t) { Hook.log("drop: " + s, t); }
     static void log(String s) { Hook.log("drop: " + s); }
 
     // ---------------------------------------------------------------- setup
@@ -214,16 +215,16 @@ class FpDrop {
             Class<?> arc = XposedHelpers.findClassIfExists("com.android.systemui.biometrics.AuthRippleController", cl);
             int rip = 0;
             if (arc != null) rip = XposedBridge.hookAllMethods(arc, "showUnlockRipple", new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam p) { try { if (active) p.setResult(null); } catch (Throwable t) { log("ripple hook: " + t); } }
+                @Override protected void beforeHookedMethod(MethodHookParam p) { try { if (active) p.setResult(null); } catch (Throwable t) { log("ripple hook: ", t); } }
             }).size();
             Class<?> kvm = XposedHelpers.findClassIfExists("com.android.systemui.keyguard.KeyguardViewMediator", cl);
             if (kvm != null) XposedBridge.hookAllMethods(kvm, "onStartedGoingToSleep", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
-                    try { if (active) H.post(new Runnable() { public void run() { safeFinish("sleep"); } }); } catch (Throwable t) { log("sleep hook: " + t); }
+                    try { if (active) H.post(new Runnable() { public void run() { safeFinish("sleep"); } }); } catch (Throwable t) { log("sleep hook: ", t); }
                 }
             });
             log("hooks ok (udfps=" + (uv != null) + " ripple=" + rip + ")");
-        } catch (Throwable t) { log("install: " + t); }
+        } catch (Throwable t) { log("install: ", t); }
     }
 
     /** SystemUI start: a drop still marked live means SystemUI died during it -> turn it off. */
@@ -235,7 +236,7 @@ class FpDrop {
                 Settings.Global.putInt(cr, "aodwp_fpanim", 0);
                 log("SystemUI died during the drop last time: drop turned OFF (settings put global aodwp_fpanim 1 to retry)");
             }
-        } catch (Throwable t) { log("boot: " + t); }
+        } catch (Throwable t) { log("boot: ", t); }
         if (bg != null) bg.post(new Runnable() { public void run() { shaderReady(); } });
     }
 
@@ -243,7 +244,7 @@ class FpDrop {
         if (shader != null) return true;
         if (shaderErr != null) return false;
         try { shader = new RuntimeShader(SRC); log("shader ok"); return true; }
-        catch (Throwable t) { shaderErr = String.valueOf(t); log("shader FAILED: " + t); return false; }
+        catch (Throwable t) { shaderErr = String.valueOf(t); log("shader FAILED: ", t); return false; }
     }
 
     static void setLive(int v) {
@@ -251,7 +252,7 @@ class FpDrop {
     }
 
     static void fail(String where, Throwable t) {
-        log("FAILED in " + where + ": " + t + " -> stock unlock");
+        log("FAILED (-> stock unlock) in " + where + ": ", t);
         try {
             Context c = Lucent.ctx();
             if (c != null) {
@@ -372,7 +373,7 @@ class FpDrop {
             log("start " + W + "x" + Hh + " @" + scale + " sensor " + (int) sx + "," + (int) sy + " in " + (SystemClock.uptimeMillis() - t0) + "ms");
             return true;
         } catch (Throwable t) {
-            log("start failed: " + t + " -> stock unlock");
+            log("start failed (-> stock unlock): ", t);
             active = false; setLive(0);
             try { if (view != null) wm.removeViewImmediate(view); } catch (Throwable ignored) {}
             view = null; cleanup();
@@ -382,11 +383,11 @@ class FpDrop {
 
     static final Runnable RESUME = new Runnable() { public void run() {
         if (resumed) return; resumed = true;
-        try { invokeOriginal(); } catch (Throwable t) { log("resume: " + t); }
+        try { invokeOriginal(); } catch (Throwable t) { log("resume: ", t); }
     }};
     static final Runnable TIMEOUT = new Runnable() { public void run() { if (active) safeFinish("timeout"); } };
     /** finish() for callbacks: nothing may escape into SystemUI's main looper. */
-    static void safeFinish(String why) { try { finish(why); } catch (Throwable t) { log("finish(" + why + "): " + t); } }
+    static void safeFinish(String why) { try { finish(why); } catch (Throwable t) { log("finish(" + why + "): ", t); } }
 
     static void finish(String why) {
         H.removeCallbacks(TIMEOUT);
@@ -431,7 +432,7 @@ class FpDrop {
             if (w != null) { keep(w); wallBmp = w; }
             Bitmap h = capBehind();
             if (h != null) { keep(h); homeBmp = h; }
-        } catch (Throwable t) { log("capture: " + t); }
+        } catch (Throwable t) { log("capture: ", t); }
         finally { capBusy = false; }
     }};
     static void requestCapture() {
@@ -469,9 +470,9 @@ class FpDrop {
                 ch.postFrameCallback(new Choreographer.FrameCallback() { public void doFrame(long a) {
                     try {
                         ch.postFrameCallback(new Choreographer.FrameCallback() { public void doFrame(long b) {
-                            try { H.removeCallbacks(RESUME); RESUME.run(); } catch (Throwable t) { log("resume cb: " + t); }
+                            try { H.removeCallbacks(RESUME); RESUME.run(); } catch (Throwable t) { log("resume cb: ", t); }
                         } });
-                    } catch (Throwable t) { log("frame cb: " + t); try { RESUME.run(); } catch (Throwable ignored) {} }
+                    } catch (Throwable t) { log("frame cb: ", t); try { RESUME.run(); } catch (Throwable ignored) {} }
                 }});
                 java.util.ArrayList<SurfaceControl> ex = new java.util.ArrayList<>();
                 overlaySc = surfaceOf(this);

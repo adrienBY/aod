@@ -88,7 +88,7 @@ final class Stage {
                 PUB.m.preConcat(local);
                 PUB.pos[0] = s.pos[0]; PUB.pos[1] = s.pos[1];
                 PUB.aMain = aMain * ea; PUB.aRed = aRed * ea; PUB.dep = dep; PUB.doze = d;
-                PUB.fx = ClockFx.on() && !ClockGlaze.on();
+                PUB.fx = ClockFx.on();
                 if (PUB.fx) ClockFx.params(v, s, d, s.pxRange, PUB.p);
                 PUB.seq = ++pubSeq;
                 lastPub = SystemClock.uptimeMillis();
@@ -101,7 +101,7 @@ final class Stage {
             }
             WallDim.pump();
             return drawnSeq >= handSeq;                         // until the wallpaper drew one frame, the view draws too
-        } catch (Throwable t) { Hook.log("stage publish: " + t); die("error"); return false; }
+        } catch (Throwable t) { Hook.log("stage publish: ", t); die("error"); return false; }
     }
 
     /** v108: the published frames are changing (the view animates): the wallpaper asks for 120 Hz meanwhile. */
@@ -163,14 +163,11 @@ final class Stage {
             SC.mask = 31;
             glass = ClockGlass.draw(c, SC, GM, wb, surf, dim, DRAW.aMain);
         }
-        boolean glazed = false;
         int save = c.save();
-        if (!glass && !glazed) try {
+        if (!glass) try {
             WallClock.toScreen(c, surf, engine);
-            c.getMatrix(SCR);                                       // v151: the screen canvas for the shared glaze
             c.concat(DRAW.m);
-            if (!Glaze.draw(c, SCR, SC, DRAW.aMain, DRAW.aRed, ctx)
-                && !(DRAW.fx && FX.draw(c, SC, DRAW.p, DRAW.aMain, DRAW.aRed, DRAW.pos, 1f))) SC.draw(c, DRAW.aMain, DRAW.aRed);
+            if (!(DRAW.fx && FX.draw(c, SC, DRAW.p, DRAW.aMain, DRAW.aRed, DRAW.pos, 1f))) SC.draw(c, DRAW.aMain, DRAW.aRed);
         } finally { c.restoreToCount(save); }
         else c.restoreToCount(save);
         if (layer >= 0) { WallClock.cutSubject(c, surf, DRAW.dep); c.restoreToCount(layer); }

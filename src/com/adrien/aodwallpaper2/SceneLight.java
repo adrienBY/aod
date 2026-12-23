@@ -129,7 +129,7 @@ final class SceneLight {
             if (v == null || !on() || !v.isAttachedToWindow() || now - lastDraw > IDLE_STOP_MS) { running = false; return; }
             if (shaderRdy == null) {
                 try { shaderRdy = new RuntimeShader(LIGHT); shaderWp = new RuntimeShader(LIGHT); }
-                catch (Throwable t) { dead = true; Hook.log("scene light shader: " + t); running = false; return; }
+                catch (Throwable t) { dead = true; Hook.log("scene light shader: ", t); running = false; return; }
             }
             boolean awake = Clock.interactive(v);
             delay = awake ? Math.max(1000, g("aodwp_clock_scene_ms", 2000)) : 6000;
@@ -154,7 +154,7 @@ final class SceneLight {
                 } else if (wpId == -2) delay = Math.max(delay, 2000);
                 else delay = 5000;                                              // wallpaper unchanged
             }
-        } catch (Throwable t) { Hook.log("scene light: " + t); delay = 3000; }
+        } catch (Throwable t) { Hook.log("scene light: ", t); delay = 3000; }
         try { h.postDelayed(this, delay); } catch (Throwable t) { running = false; }
     }};
 
@@ -200,7 +200,7 @@ final class SceneLight {
             wpId = id; lastSig = null;
             return out;
         } catch (Throwable t) {
-            if (!wpFailLogged) { wpFailLogged = true; Hook.log("scene light wallpaper source: " + t + " (using capture)"); }
+            if (!wpFailLogged) { wpFailLogged = true; Hook.log("scene light wallpaper source: ", t, " (using capture)"); }
             wpId = -2;
             return null;
         }

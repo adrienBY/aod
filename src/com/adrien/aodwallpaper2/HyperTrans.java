@@ -175,7 +175,6 @@ class HyperTrans {
     // androidx
     static Method sStartVal, sStartVel, sGetSpring, fStiff, fDamp;
     static Field sVelF;
-    static Method aSetFinal;           // not used; kept null-safe
     static Object animExec;            // Executors.ANIM_EXECUTOR (LooperExecutor)
     static Method execRun;
 
@@ -191,9 +190,9 @@ class HyperTrans {
                 Class<?> ex = XposedHelpers.findClass("com.android.launcher3.util.Executors", cl);
                 animExec = ex.getField("ANIM_EXECUTOR").get(null);
                 execRun = animExec.getClass().getMethod("execute", Runnable.class);
-            } catch (Throwable t) { Hook.log(T + "no ANIM_EXECUTOR: " + t); }
+            } catch (Throwable t) { Hook.log(T + "no ANIM_EXECUTOR: ", t); }
             return fDir != null && fTarget != null && fStart != null && fMode != null;
-        } catch (Throwable t) { Hook.log(T + "resolveCommon: " + t); return false; }
+        } catch (Throwable t) { Hook.log(T + "resolveCommon: ", t); return false; }
     }
 
     /** Resolve o8.j / o8.m by structure (type and declaration order), not by obfuscated member names. */
@@ -224,12 +223,10 @@ class HyperTrans {
                 && mKey != null && mH != null && mI != null && mValIdx >= 0 && mVelIdx >= 0;
             if (!ok) Hook.log(T + "async probe failed: carry disabled for async");
             return ok;
-        } catch (Throwable t) { Hook.log(T + "resolveAsync: " + t); return false; }
+        } catch (Throwable t) { Hook.log(T + "resolveAsync: ", t); return false; }
     }
     static boolean asyncOk;
 
-    // ---- o8.m helpers
-    static float mVal(Object m) { try { return mFloats[mValIdx].getFloat(m); } catch (Throwable t) { return 0; } }
     static float mVel(Object m) { try { float v = mFloats[mVelIdx].getFloat(m); return (Math.abs(v) > 1e5f || v != v) ? 0 : v; } catch (Throwable t) { return 0; } }
     static void mSet(Object m, float val, float vel) { try { mH.invoke(m, val); mI.invoke(m, vel); } catch (Throwable t) { } }
 
@@ -245,7 +242,7 @@ class HyperTrans {
                 if (k.contains("center_x")) x = o; else if (k.contains("rect_y")) y = o; else if (k.contains("scale")) s = o;
             }
             t.mx = x != null ? x : ord[0]; t.my = y != null ? y : ord[1]; t.ms = s != null ? s : ord[2];
-        } catch (Throwable e) { Hook.log(T + "findAsyncSprings: " + e); }
+        } catch (Throwable e) { Hook.log(T + "findAsyncSprings: ", e); }
     }
 
     // ---- androidx SpringAnimation helpers (sync)
@@ -324,17 +321,17 @@ class HyperTrans {
         boolean common = resolveCommon(cl);
         asyncOk = resolveAsync(cl);
         Hook.log(T + "resolved common=" + common + " async=" + asyncOk);
-        try { hookAnimStart(cl); } catch (Throwable t) { Hook.log(T + "anim start: " + t); }
-        try { hookWindowAlpha(cl); } catch (Throwable t) { Hook.log(T + "window alpha: " + t); }
-        try { hookRunnerGuards(cl); } catch (Throwable t) { Hook.log(T + "runner guards: " + t); }
-        try { hookRetire(cl); } catch (Throwable t) { Hook.log(T + "retire: " + t); }
-        try { hookTargets(cl); } catch (Throwable t) { Hook.log(T + "targets: " + t); }
-        try { hookRetarget(cl); } catch (Throwable t) { Hook.log(T + "retarget: " + t); }
-        try { hookDtClamp(cl); } catch (Throwable t) { Hook.log(T + "dt clamp: " + t); }
-        try { hookHomeContent(cl); } catch (Throwable t) { Hook.log(T + "home content: " + t); }
-        try { hookWallpaperZoom(); } catch (Throwable t) { Hook.log(T + "wp zoom: " + t); }
-        try { hookBlur(cl); } catch (Throwable t) { Hook.log(T + "blur: " + t); }
-        try { hookResumeSafety(cl); } catch (Throwable t) { Hook.log(T + "resume: " + t); }
+        try { hookAnimStart(cl); } catch (Throwable t) { Hook.log(T + "anim start: ", t); }
+        try { hookWindowAlpha(cl); } catch (Throwable t) { Hook.log(T + "window alpha: ", t); }
+        try { hookRunnerGuards(cl); } catch (Throwable t) { Hook.log(T + "runner guards: ", t); }
+        try { hookRetire(cl); } catch (Throwable t) { Hook.log(T + "retire: ", t); }
+        try { hookTargets(cl); } catch (Throwable t) { Hook.log(T + "targets: ", t); }
+        try { hookRetarget(cl); } catch (Throwable t) { Hook.log(T + "retarget: ", t); }
+        try { hookDtClamp(cl); } catch (Throwable t) { Hook.log(T + "dt clamp: ", t); }
+        try { hookHomeContent(cl); } catch (Throwable t) { Hook.log(T + "home content: ", t); }
+        try { hookWallpaperZoom(); } catch (Throwable t) { Hook.log(T + "wp zoom: ", t); }
+        try { hookBlur(cl); } catch (Throwable t) { Hook.log(T + "blur: ", t); }
+        try { hookResumeSafety(cl); } catch (Throwable t) { Hook.log(T + "resume: ", t); }
         // Build the alpha tables off the animation path so the first open/close doesn't hitch.
         H.postDelayed(new Runnable() { public void run() {
             try { if (on()) { openTab(); closeTab(); } } catch (Throwable t) { }
@@ -351,7 +348,7 @@ class HyperTrans {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam p) {
                         try { if (on()) onAnimStart(p.thisObject, (Context) p.args[0], false); }
-                        catch (Throwable t) { Hook.log(T + "start sync: " + t); }
+                        catch (Throwable t) { Hook.log(T + "start sync: ", t); }
                     }
                 });
                 Hook.log(T + "hooked RectFSpringAnim.start");
@@ -369,7 +366,7 @@ class HyperTrans {
             XposedBridge.hookMethod(u, new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     try { if (on()) onAnimStart(p.thisObject, (Context) p.args[0], true); }
-                    catch (Throwable t) { Hook.log(T + "start async: " + t); }
+                    catch (Throwable t) { Hook.log(T + "start async: ", t); }
                 }
             });
             Hook.log(T + "hooked o8.j spring setup " + u.getName());
@@ -496,7 +493,7 @@ class HyperTrans {
             float la = t.lastAlpha;
             s.alpha = la >= 0 ? la : baseAlpha(t, t.dir == 1 ? 0 : 1, p);
             return s;
-        } catch (Throwable e) { Hook.log(T + "capture: " + e); return null; }
+        } catch (Throwable e) { Hook.log(T + "capture: ", e); return null; }
     }
 
     static void applyCarry(Tr n, Snap s, RectF tg) throws Throwable {
@@ -534,7 +531,7 @@ class HyperTrans {
             stale[staleI++ & 3] = t;
             t.anim.getClass().getMethod("cancel").invoke(t.anim);
             if (logN++ < 24) Hook.log(T + "retire(" + why + ") dir=" + t.dir + " snap=" + (s != null));
-        } catch (Throwable e) { Hook.log(T + "retire: " + e); }
+        } catch (Throwable e) { Hook.log(T + "retire: ", e); }
     }
 
     static void hookRetire(ClassLoader cl) throws Throwable {
@@ -580,7 +577,7 @@ class HyperTrans {
             for (Class<?> k = c; k != null && k != Object.class; k = k.getSuperclass()) {
                 if (alphaHooked.add(k)) {
                     try { XposedBridge.hookMethod(k.getDeclaredMethod("getWindowAlpha", float.class), ALPHA_HOOK); } catch (NoSuchMethodException e) { }
-                    catch (Throwable e) { Hook.log(T + "alpha hook " + k + ": " + e); }
+                    catch (Throwable e) { Hook.log(T + "alpha hook " + k + ": ", e); }
                 }
                 if (k == base) break;
             }
@@ -698,7 +695,7 @@ class HyperTrans {
                             View stock = (View) p.getResult();
                             View v = resolveClose(p.thisObject, (Object[]) p.args[0], stock);
                             if (v != stock) { p.setResult(v); Hook.log(T + "close target -> " + (v == null ? "null" : v.getClass().getSimpleName())); }
-                        } catch (Throwable t) { Hook.log(T + "resolve: " + t); }
+                        } catch (Throwable t) { Hook.log(T + "resolve: ", t); }
                     }
                 });
                 Hook.log(T + "hooked QuickstepTransitionManager.findLauncherView");
@@ -744,7 +741,6 @@ class HyperTrans {
         float cx = xy[0] + v.getWidth() / 2f, cy = xy[1] + v.getHeight() / 2f;
         return cx > -dm.widthPixels * 0.05f && cx < dm.widthPixels * 1.05f && cy > 0 && cy < dm.heightPixels;
     }
-    static boolean isTile(View v) { return v != null && v.getClass().getName().contains("BubbleTextView") || (v != null && isBubble(v.getClass())); }
     static boolean isBubble(Class<?> c) { for (Class<?> k = c; k != null; k = k.getSuperclass()) if (k.getName().equals("com.android.launcher3.BubbleTextView")) return true; return false; }
 
     static View resolveClose(Object qtm, Object[] ts, View stock) throws Throwable {
@@ -803,7 +799,7 @@ class HyperTrans {
                     Object first = ((Pair<?, ?>) r).first;
                     if (!(first instanceof AnimatorSet)) return;
                     reshapeContent((AnimatorSet) first, (Boolean) p.args[0], XposedHelpers.getObjectField(p.thisObject, "mLauncher"));
-                } catch (Throwable t) { Hook.log(T + "content: " + t); }
+                } catch (Throwable t) { Hook.log(T + "content: ", t); }
             }
         });
         Hook.log(T + "hooked QuickstepTransitionManager.getLauncherContentAnimator");
@@ -955,7 +951,7 @@ class HyperTrans {
                 zInvoke.invoke(null, zCall);
                 if (done) { zRun = false; return; }
                 Choreographer.getInstance().postFrameCallback(this);
-            } catch (Throwable t) { zRun = false; Hook.log(T + "zoom frame: " + t); }
+            } catch (Throwable t) { zRun = false; Hook.log(T + "zoom frame: ", t); }
         }
     };
 
@@ -977,7 +973,7 @@ class HyperTrans {
                     f.setAccessible(true);
                     f.setInt(p.thisObject, px);
                     Hook.log(T + "max blur radius " + old + " -> " + px + " px");
-                } catch (Throwable t) { Hook.log(T + "blur ctor: " + t); }
+                } catch (Throwable t) { Hook.log(T + "blur ctor: ", t); }
             }
         });
         Hook.log(T + "hooked BaseDepthControllerImpl ctor (mMaxBlurRadius)");

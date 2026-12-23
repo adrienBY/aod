@@ -78,7 +78,7 @@ final class EKey {
         try {
             if (bg == null) { HandlerThread t = new HandlerThread("aodwp-ekey"); t.start(); bg = new Handler(t.getLooper()); }
             bg.post(r);
-        } catch (Throwable t) { Hook.log("ekey post: " + t); }
+        } catch (Throwable t) { Hook.log("ekey post: ", t); }
     }
 
     static void toggle(Context c) {
@@ -101,6 +101,6 @@ final class EKey {
                 if (v != null) v.vibrate(VibrationEffect.createPredefined(on ? VibrationEffect.EFFECT_CLICK : VibrationEffect.EFFECT_TICK));
             } catch (Throwable ignored) {}
             Hook.log("ekey: weather " + (on ? "on (" + Settings.Global.getInt(cr, "aodwp_wx", 0) + ")" : "off"));
-        } catch (Throwable t) { Hook.log("ekey toggle: " + t); }
+        } catch (Throwable t) { Hook.log("ekey toggle: ", t); }
     }
 }

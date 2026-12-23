@@ -49,11 +49,33 @@ Everything is wrapped so that an error disables the feature and the stock behavi
 ## Frame pacing
 
 `Frame` snaps animation steps to whole refresh periods, so motion advances by exactly one period per frame and by a
-clean multiple when a frame is dropped. Hot paths avoid per-frame allocation.
+clean multiple when a frame is dropped. While the lock or unlock clock moves, `WallDim`'s vsync pump is the only
+drawer of the wallpaper surface.
+
+Rules for code that runs in a frame:
+
+* **No calls into other processes.** Each one costs from a fraction of a millisecond to several, at the busiest moment.
+  * Settings: `Cfg.g()`. A key is read once, then an observer updates it on its own thread. Android delays observers of
+    background processes by up to 10 s, so the launcher calls `Cfg.reload()` when it resumes, and `HomeClock` reads
+    the pose SystemUI publishes with `Cfg.direct()` (on lock, unlock and resume, not per frame).
+  * Wallpaper crop: `WpCrop` answers from a cache keyed on the bitmap and re-checks on another thread.
+  * Keyguard state: `HomeClock.kgLocked()` asks at most every 100 ms and once more after the last frame.
+* **No reflection lookups.** Cache the `Field` / `Method`.
+* **No text building** unless `Hook.dbg()`.
+
+## Logging
+
+`Hook.log(text)` writes during a process's first 30 s (which hooks went in) and afterwards only with `aodwp_debug = 1`
+("Diagnostic Log" in the settings screen). `Hook.log(where, throwable)` always writes, with the top of the stack, and at
+most once per 10 s for the same place. system_server always logs: it writes a few lines per lock.
+
+With `aodwp_debug = 1` each lock from home also logs its frame trace (gaps, longest draw, spring position), and `Probe`
+logs doze and display states with draw counts.
 
 ## Safety
 
-Features that touch SystemUI keep a marker file or a settings flag so that a crash in one process turns the feature
-off on the next start (for example `GlassFx`, `FpDrop`) and the stock path runs instead.
+Every hook body is wrapped: an error falls back to the stock behaviour. Drawing paths tolerate a stray failure (the glass
+turns itself off at the third), and features that touch SystemUI heavily keep a marker so that a crash turns them off on
+the next start (`GlassFx`, `FpDrop`).
 
 More detail on individual hooks is in [notes/](notes/).

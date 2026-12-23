@@ -104,7 +104,7 @@ final class WallClock {
                 }
                 Hook.log("wclock: captured AOD clock " + REC.bounds.toShortString() + " pos now " + s.pos[0] + "," + s.pos[1] + " aod " + (CosClock.aodKnown ? CosClock.aodPos[0] + "," + CosClock.aodPos[1] : "unknown") + " follow=" + s.hasFollow + " screen " + screenW + "x" + screenH);
                 v.invalidate();
-            } catch (Throwable t) { phase = 0; Hook.log("wclock capture: " + t); }
+            } catch (Throwable t) { phase = 0; Hook.log("wclock capture: ", t); }
         } });
     }
 
@@ -166,7 +166,7 @@ final class WallClock {
             lmBF = dNow > dRef && dNow > 1e-3f ? Math.max(fl, Math.max(dRef, 0.06f) / dNow) : 1f;
             lmBF = Math.min(lmBF, 1f);
         }
-        trc.setLength(0);
+        trc.setLength(0); lmTrace = Hook.dbg();
         lmWh = 0f; lmWm = 0f; lmReset();
         lmOn = true;
         Hook.log("wclock lock morph: home w" + (int) LM0[0] + " h" + (int) LM0[1] + " size " + Math.round(size) + " at " + Math.round(ancS) + "," + Math.round(topS)
@@ -186,7 +186,7 @@ final class WallClock {
         float t = lmGo ? (now - t0 - lmDelay) / 1000f : 0f;
         if (t >= lmEnd) { lmStats(); trcDump("morph end"); return false; }
         long dn0 = System.nanoTime();
-        if (lmLast != 0) { long g = now - lmLast; if (g > lmMaxGap) lmMaxGap = g; if (g > 12) lmSlow++; if (g <= 0) lmSame++; if (lmGaps.length() < 400) lmGaps.append(g).append(' '); }
+        if (lmLast != 0) { long g = now - lmLast; if (g > lmMaxGap) lmMaxGap = g; if (g > 12) lmSlow++; if (g <= 0) lmSame++; if (lmTrace && lmGaps.length() < 400) lmGaps.append(g).append(' '); }
         lmLast = now; lmFrames++; if (!WallDim.inPump) lmOff++;
         android.content.Context cx = cxt();
         int[] dg = LMDG; REC.digitsOf(dg);
@@ -215,6 +215,7 @@ final class WallClock {
         long dc = (System.nanoTime() - dn0) / 1000; if (dc > lmMaxDraw) lmMaxDraw = dc;
         return true;
     }
+    private static boolean lmTrace;                 // aodwp_debug: record the frame trace of this lock
     private static boolean lmGo; private static int lmSteady; private static long lmWait; private static int lmOff, lmFor0; private static long lmLast, lmMaxGap, lmMaxDraw; private static int lmFrames, lmSlow, lmSame, lmQw = -1, lmQh = -1, lmQwN, lmQhN, lmQhRev, lmQhDir;
     private static final StringBuilder lmGaps = new StringBuilder();
     private static void lmStats() {
@@ -244,25 +245,6 @@ final class WallClock {
         drawGroup(c, b, mask, 0f, top, sx, sy, px, am * s, ar * s, shM, shR);
     }
     private static float lmWh, lmWm, lmBF = 1f; private static boolean lmXh, lmXm;
-    /** Creates the variation Paints of this morph's path off the wallpaper thread (cache hits after the first lock). */
-    private static void warmMorph() {
-        final android.content.Context c = cxt(); if (c == null) return;
-        final float w0 = LM0[0], w1 = LA[0], h0 = LM0[1], h1 = LA[1], sh = lmStretchH; final int fsw = lmStepW(), fsh = lmStepH();
-        new Thread(new Runnable() { public void run() {
-            int n = 0; long st = SystemClock.uptimeMillis();
-            for (Spr sp : new Spr[]{LSA, LSB}) {
-                float uw = 0f;
-                for (float t = 0f; t <= sp.delay + sp.end; t += 1f / 120f) {
-                    float u = sp.at(t);
-                    uw = Math.max(uw, Math.max(0f, Math.min(1f, u)));
-                    int w = qwS(CosClock.lerp(w0, w1, uw), fsw), h = qhS(Math.max(1f, Math.min(1000f, CosClock.lerp(h0, h1, u) + sh * sp.vel(t) * HyperTrans.smooth(t * 1000f / Math.max(1, Lucent.g("aodwp_wclock_lm_stretch_in", 90))))), fsh);
-                    if (CosClock.hasPaint(w, h)) continue;
-                    CosClock.warm(c, w, h); n++;
-                }
-            }
-            if (n > 0) Hook.log("wclock lock morph: warmed " + n + " paints in " + (SystemClock.uptimeMillis() - st) + " ms");
-        } }, "aodwp-lmwarm").start();
-    }
     private static android.content.Context cxt() {
         try { View v = CosClock.lockView != null ? CosClock.lockView.get() : null; if (v != null) return v.getContext(); } catch (Throwable ignored) {}
         return uCtx;
@@ -322,27 +304,8 @@ final class WallClock {
     /** WallDim's frame (wallpaper thread, engine locks held): draw the clock over the dim. */
     private static final float[] MAP = new float[3];
     static final StringBuilder trc = new StringBuilder(); static void trcDump(String why) { if (trc.length() > 0) { Hook.log("wclock trace (" + why + "): " + trc); trc.setLength(0); } }
-    // v151: the wallpaper's clock copies (lock morph, AOD copy, unlock morph) through the shared Glaze entry point.
-    // The screen canvas = the canvas matrix right after toScreen(), captured once per frame.
-    private static boolean gzOk; private static final Matrix GZS = new Matrix();
-    static void gzBegin(Canvas c, Rect surf, Object engine) {
-        gzOk = false;
-        try {
-            if (!Glaze.on()) return;
-            int s = c.save();
-            try { toScreen(c, surf, engine); c.getMatrix(GZS); } finally { c.restoreToCount(s); }
-            gzOk = true;
-        } catch (Throwable t) { gzOk = false; }
-    }
-    static boolean gzDraw(Canvas c, CosClock cc, float am, float ar) {
-        if (!gzOk) return false;
-        try { return Glaze.draw(c, GZS, cc, am, ar, cxt()); }
-        catch (Throwable t) { gzOk = false; Hook.log("wclock glaze: " + t); return false; }
-    }
-
     static void drawOn(Canvas c, Rect surf, Object engine) {
         if (phase == 0 || Lucent.g("aodwp_wclock", 1) != 1) return;
-        gzBegin(c, surf, engine);
         float x = x();
         if (x >= 1f) return;
         long now = SystemClock.uptimeMillis();
@@ -366,8 +329,8 @@ final class WallClock {
             float sw = surf.width(), sh = surf.height();
             int W = screenW > 0 ? screenW : (int) sw, Hh = screenH > 0 ? screenH : (int) sh;
             float xo = 0.5f, yo = 0.5f;
-            try { xo = XposedHelpers.getFloatField(engine, "mPendingXOffset"); } catch (Throwable ignored) {}
-            try { yo = XposedHelpers.getFloatField(engine, "mPendingYOffset"); } catch (Throwable ignored) {}
+            xo = LockWidgets.fget(engine, "mPendingXOffset", 0.5f, 0);
+            yo = LockWidgets.fget(engine, "mPendingYOffset", 0.5f, 1);
             WpCrop.map(engine, surf, W, Hh, xo, yo, MAP);            // v83: only the WM's wallpaper crop is on screen
             float sc = MAP[0], ox = MAP[1], oy = MAP[2];
             if (!loggedMap) { loggedMap = true; Hook.log("wclock map: surface " + surf.toShortString() + " screen " + W + "x" + Hh + " sc=" + sc + " off=" + xo + "," + yo + " -> " + ox + "," + oy); }
@@ -376,12 +339,12 @@ final class WallClock {
             // v81f: WindowManager shows the wallpaper zoomed: scale = lerp(1, config_wallpaperMaxScale, 1 - zoom) about the
             // display centre (WallpaperController.zoomOutToScale). Undo it so the clock lands on its real screen spot.
             float zoom = 0f;
-            try { zoom = XposedHelpers.getFloatField(engine, "mZoom"); } catch (Throwable ignored) {}
+            zoom = LockWidgets.fget(engine, "mZoom", 0f, 2);
             float ws = 1f + (maxScale() - 1f) * (1f - Math.max(0f, Math.min(1f, zoom)));
             if (Math.abs(ws - lastWs) > 0.002f) { lastWs = ws; Hook.log("wclock wallpaper zoom " + zoom + " -> scale " + ws); }
             if (ws > 0.5f && ws != 1f) c.scale(1f / ws, 1f / ws, W / 2f, Hh / 2f);
             // v136: per-frame trace (the clock shrank to ~30 % and grew back, 240-700 ms after the press)
-            if (now - t0 < 1500 && trc.length() < 6000) {
+            if (lmTrace && now - t0 < 1500 && trc.length() < 6000) {
                 trc.append((now - t0)).append(lmOn ? (lmGo ? " L " : " G ") : " R ").append(surf.width()).append('x').append(surf.height())
                    .append(" sc").append(Math.round(sc * 1000)).append(" o").append(Math.round(ox)).append(',').append(Math.round(oy))
                    .append(" ws").append(Math.round(ws * 1000)).append(" z").append(Math.round(zoom * 100));
@@ -397,7 +360,7 @@ final class WallClock {
                     c.restoreToCount(ls); if (drew) return;
                 }
                 c.scale(gx, gy, cx, cy);
-                if (!drawLit(c, fa * wm) && !gzDraw(c, REC, aMain * fa * wm, aRed * fa * wm)) REC.draw(c, aMain * fa * wm, aRed * fa * wm);
+                if (!drawLit(c, fa * wm)) REC.draw(c, aMain * fa * wm, aRed * fa * wm);
             }
         } finally { c.restoreToCount(save); }
     }
@@ -425,7 +388,7 @@ final class WallClock {
             LIT.setAlpha(Math.max(0f, Math.min(1f, alpha)));
             c.drawRenderNode(LIT);
             return true;
-        } catch (Throwable t) { litErr = true; Hook.log("wclock scene light: " + t); return false; }
+        } catch (Throwable t) { litErr = true; Hook.log("wclock scene light: ", t); return false; }
     }
 
     // ---------------------------------------------------------------- scrims stay clear while we own the lock
@@ -445,11 +408,11 @@ final class WallClock {
                         XposedHelpers.callMethod(sc, "setTranslationY", 0f);
                         XposedHelpers.callMethod(sc, "setScaleX", 1f);
                         XposedHelpers.callMethod(sc, "setScaleY", 1f);
-                    } catch (Throwable t) { if (!burnLogged) { burnLogged = true; Hook.log("wclock burnin: " + t); } }
+                    } catch (Throwable t) { if (!burnLogged) { burnLogged = true; Hook.log("wclock burnin: ", t); } }
                 }
             });
             Hook.log("wclock: compose burn-in hook ok");
-        } catch (Throwable t) { Hook.log("wclock burnin hook: " + t); }
+        } catch (Throwable t) { Hook.log("wclock burnin hook: ", t); }
     }
     private static boolean burnLogged;
     // ---- v81g debug: who darkens the screen after the press (aodwp_wclock_probe=1)
@@ -469,7 +432,7 @@ final class WallClock {
                 walk(v, sb, 0, 1f);
             }
             Hook.log("probe " + tag + ": " + sb);
-        } catch (Throwable t) { Hook.log("probe: " + t); }
+        } catch (Throwable t) { Hook.log("probe: ", t); }
     }
     private static void walk(View v, StringBuilder sb, int depth, float pa) {
         if (v.getVisibility() != View.VISIBLE || depth > 40) return;
@@ -521,7 +484,7 @@ final class WallClock {
                 }
             });
             Hook.log("wclock: reveal hook ok");
-        } catch (Throwable t) { Hook.log("wclock reveal hook: " + t); }
+        } catch (Throwable t) { Hook.log("wclock reveal hook: ", t); }
     }
 
     /** v81k: the clock keeps its lock-screen place on the AOD, so the date (KeyguardSliceView) must too: Nothing's
@@ -545,7 +508,7 @@ final class WallClock {
                 }
             });
             Hook.log("wclock: date hook ok");
-        } catch (Throwable t) { Hook.log("wclock date hook: " + t); }
+        } catch (Throwable t) { Hook.log("wclock date hook: ", t); }
     }
     private static final int[] DLOC = new int[2];
     private static void date(View v, float[] st) {
@@ -584,7 +547,7 @@ final class WallClock {
                 }
             });
             Hook.log("wclock: behind-scrim hook ok");
-        } catch (Throwable t) { Hook.log("wclock behind hook: " + t); }
+        } catch (Throwable t) { Hook.log("wclock behind hook: ", t); }
     }
 
     static void installScrim(ClassLoader cl) {
@@ -609,7 +572,7 @@ final class WallClock {
                 }
             });
             Hook.log("wclock scrim hook ok");
-        } catch (Throwable t) { Hook.log("wclock scrim hook: " + t); }
+        } catch (Throwable t) { Hook.log("wclock scrim hook: ", t); }
     }
 
     // ================================================================ v101: unlock, the super-wallpaper way
@@ -698,7 +661,7 @@ final class WallClock {
                 if (Math.abs(ys - 1f) > 0.0005f) c.scale(1f, ys, 0f, top);
             }
             cc.mask = mask;
-            if (sm != null) cc.drawWith(c, am, ar, sm, sr); else if (!gzDraw(c, cc, am, ar)) cc.draw(c, am, ar);
+            if (sm != null) cc.drawWith(c, am, ar, sm, sr); else cc.draw(c, am, ar);
         } finally { c.restoreToCount(s); }
     }
     private static final float[] P0 = new float[11], P1 = new float[11];
@@ -767,7 +730,7 @@ final class WallClock {
             uA1m = Lucent.g("aodwp_cos_hclock_alpha", la) / 255f;
             uA1r = Lucent.g("aodwp_cos_hclock_red_alpha", la) / 255f;
             uMat = Mat.id(Mat.CLOCK) != 0 ? 1f : 0f;
-            uFx = ClockFx.on() && !ClockGlaze.on();   // v148: the glaze copy must match the glazed lock / home clocks
+            uFx = ClockFx.on();
             uScene = uFx && SceneLight.on();
             uDepth = 0f;                                // v106: the lock clock behind the subject: start cut like the view
             try { if (DepthClock.on()) uDepth = DepthClock.amount(v, s.wake < 0f ? 1f : s.wake, 0f, true); } catch (Throwable t) { uDepth = 0f; }
@@ -801,7 +764,7 @@ final class WallClock {
             Hook.log("wclock unlock: armed (" + why + ") lock w" + (int) P0[0] + " h" + (int) P0[1] + " size " + Math.round(P0[2])
                 + " top " + Math.round(P0[6]) + " -> home w" + (int) P1[0] + " h" + (int) P1[1] + " size " + Math.round(P1[2])
                 + " top " + Math.round(P1[6]) + " fx=" + uFx + " mat=" + uMat + " hold=" + uHold + " depth=" + uDepth + " at " + mv[2] + "," + mv[5]);
-        } catch (Throwable t) { uPhase = 0; CosClock.uOverride = -1f; Hook.log("wclock unlock arm: " + t); }
+        } catch (Throwable t) { uPhase = 0; CosClock.uOverride = -1f; Hook.log("wclock unlock arm: ", t); }
     }
 
     /** v108: as soon as the lock screen shows (main thread): lay out both ends and warm the morph's Paints, so the
@@ -882,7 +845,7 @@ final class WallClock {
         try {
             c.sendBroadcast(new android.content.Intent(ACTION_HAND).setPackage("com.nothing.launcher").putExtra("at", at)
                 .addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND));
-        } catch (Throwable t) { Hook.log("wclock hand: " + t); }
+        } catch (Throwable t) { Hook.log("wclock hand: ", t); }
     }
 
     /** The launcher's answer to HOME_IN: is its clock on screen, and where (page offset). */
@@ -906,7 +869,7 @@ final class WallClock {
             }, new android.content.IntentFilter(ACTION_STATE), android.content.Context.RECEIVER_EXPORTED);
             rxOn = true;
             try { app.sendBroadcast(new android.content.Intent(ACTION_HAND).setPackage("com.nothing.launcher").putExtra("ask", true)); } catch (Throwable ignored) {}  // v109: state after a restart
-        } catch (Throwable t) { Hook.log("wclock unlock rx: " + t); }
+        } catch (Throwable t) { Hook.log("wclock unlock rx: ", t); }
     }
 
     static boolean unlockAnimating() { return uPhase == 2 || (lmOn && phase == 1 && SystemClock.uptimeMillis() < t0 + lmDelay + (long) (lmEnd * 1000f) + 100); }   // v109: + the lock morph (120 Hz, vsync pump)
@@ -915,7 +878,6 @@ final class WallClock {
     static void drawUnlock(Canvas c, Rect surf, Object engine) {
         int ph = uPhase;
         if (ph == 0 || (ph == 1 && !uHold)) return;
-        gzBegin(c, surf, engine);
         long t1 = SystemClock.uptimeMillis();
         long fm = frameMs;
         long now = fm != 0 && Math.abs(t1 - fm) < 40 ? fm : t1;
@@ -982,7 +944,7 @@ final class WallClock {
             }
         } finally { c.restoreToCount(save); }
         if (layer >= 0) {
-            try { cutSubject(c, surf, dep); } catch (Throwable t) { uDepth = 0f; Hook.log("wclock unlock depth: " + t); }
+            try { cutSubject(c, surf, dep); } catch (Throwable t) { uDepth = 0f; Hook.log("wclock unlock depth: ", t); }
             c.restoreToCount(layer);
         }
         if (ph == 2) {
@@ -1032,14 +994,14 @@ final class WallClock {
             } catch (Throwable t) { W = surf.width(); Hh = surf.height(); }
         }
         float xo = 0.5f, yo = 0.5f;
-        try { xo = XposedHelpers.getFloatField(engine, "mPendingXOffset"); } catch (Throwable ignored) {}
-        try { yo = XposedHelpers.getFloatField(engine, "mPendingYOffset"); } catch (Throwable ignored) {}
+        xo = LockWidgets.fget(engine, "mPendingXOffset", 0.5f, 0);
+        yo = LockWidgets.fget(engine, "mPendingYOffset", 0.5f, 1);
         WpCrop.map(engine, surf, W, Hh, xo, yo, UMAP);
         float sc = UMAP[0];
         c.scale(1f / sc, 1f / sc);
         c.translate(UMAP[1], UMAP[2]);
         float zoom = 0f;
-        try { zoom = XposedHelpers.getFloatField(engine, "mZoom"); } catch (Throwable ignored) {}
+        zoom = LockWidgets.fget(engine, "mZoom", 0f, 2);
         float ws = 1f + (maxScale() - 1f) * (1f - Math.max(0f, Math.min(1f, zoom)));
         if (ws > 0.5f && ws != 1f) c.scale(1f / ws, 1f / ws, W / 2f, Hh / 2f);
     }
@@ -1109,7 +1071,7 @@ final class WallClock {
             }
             cv.drawRenderNode(fxContent);
             return true;
-        } catch (Throwable e) { fxErr = true; Hook.log("wclock unlock fx: " + e); return false; }
+        } catch (Throwable e) { fxErr = true; Hook.log("wclock unlock fx: ", e); return false; }
     }
     private static void rgba(int c, float[] o) {
         o[0] = ((c >> 16) & 255) / 255f; o[1] = ((c >> 8) & 255) / 255f; o[2] = (c & 255) / 255f; o[3] = 1f;

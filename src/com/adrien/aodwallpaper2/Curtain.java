@@ -41,7 +41,7 @@ final class Curtain {
     static boolean added;
     static volatile boolean active;
     static Bitmap snap, wall;
-    static final Matrix WM_ = new Matrix(), CM = new Matrix();
+    static final Matrix CM = new Matrix();
     static final Paint P = new Paint(Paint.FILTER_BITMAP_FLAG), SP = new Paint(Paint.FILTER_BITMAP_FLAG);
     static long tc, liftAt, endAt;
     static int seq;
@@ -61,7 +61,7 @@ final class Curtain {
             ctx.registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context x, Intent i) { loadWall(); }
             }, new IntentFilter(Intent.ACTION_WALLPAPER_CHANGED));
-        } catch (Throwable t) { Hook.log("curtain wp reg: " + t); }
+        } catch (Throwable t) { Hook.log("curtain wp reg: ", t); }
         MAIN.post(new Runnable() { public void run() { ensureWindow(); } });
     }
 
@@ -88,7 +88,7 @@ final class Curtain {
                 cv.drawBitmap(b, m, new Paint(Paint.FILTER_BITMAP_FLAG));
                 wall = out;
                 Hook.log("curtain: wallpaper ready " + b.getWidth() + "x" + b.getHeight() + " -> " + r.width() + "x" + r.height());
-            } catch (Throwable t) { wall = null; Hook.log("curtain wall: " + t); }
+            } catch (Throwable t) { wall = null; Hook.log("curtain wall: ", t); }
         } }).start();
     }
 
@@ -107,7 +107,7 @@ final class Curtain {
         try {
             wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
             view = new View(ctx) {
-                @Override protected void onDraw(Canvas cv) { try { drawFrame(cv); } catch (Throwable t) { Hook.log("curtain draw: " + t); abort("draw error"); } }
+                @Override protected void onDraw(Canvas cv) { try { drawFrame(cv); } catch (Throwable t) { Hook.log("curtain draw: ", t); abort("draw error"); } }
             };
             view.setVisibility(View.GONE);
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -124,7 +124,7 @@ final class Curtain {
             wm.addView(view, lp);
             added = true;
             Hook.log("curtain window ready");
-        } catch (Throwable t) { Hook.log("curtain window: " + t); }
+        } catch (Throwable t) { Hook.log("curtain window: ", t); }
     }
 
     // ------------------------------------------------------------------ the scene
@@ -151,12 +151,12 @@ final class Curtain {
                         Bitmap bm = Bitmap.wrapHardwareBuffer(hb, cs);
                         if (bm == null) { Hook.log("curtain: null snapshot"); return; }
                         show(bm);
-                    } catch (Throwable t) { Hook.log("curtain snap: " + t); }
+                    } catch (Throwable t) { Hook.log("curtain snap: ", t); }
                 }
-                @Override public void onError(Exception e) { Hook.log("curtain snap error: " + e); }
+                @Override public void onError(Exception e) { Hook.log("curtain snap error: ", e); }
             };
             sc.getMethod("capture", pc, Executor.class, OutcomeReceiver.class).invoke(null, params, ex, rcv);
-        } catch (Throwable t) { Hook.log("curtain capture: " + t); }
+        } catch (Throwable t) { Hook.log("curtain capture: ", t); }
     }
 
     static void show(Bitmap bm) {
@@ -221,7 +221,7 @@ final class Curtain {
                 }
                 view.invalidate();
                 Choreographer.getInstance().postFrameCallback(this);
-            } catch (Throwable t) { Hook.log("curtain pump: " + t); finish("pump error"); }
+            } catch (Throwable t) { Hook.log("curtain pump: ", t); finish("pump error"); }
         }
     };
 
@@ -245,7 +245,7 @@ final class Curtain {
                     CosClock.screenMatrix(v, CM);
                     cv.concat(CM);
                     v.draw(cv);
-                } catch (Throwable t) { clockOk = false; Hook.log("curtain clock: " + t); }
+                } catch (Throwable t) { clockOk = false; Hook.log("curtain clock: ", t); }
                 finally { cv.restoreToCount(save); }
             } else if (clockOk) { clockOk = false; Hook.log("curtain: no clock view to draw"); }
         }

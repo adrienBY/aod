@@ -41,6 +41,7 @@ final class CosClock {
     private static boolean tried, fallback;
 
     /** v84: the module app (editor) uses this class too, where the Xposed API (and so class Hook) doesn't exist. */
+    static void clog(String s, Throwable t) { Hook.log(s, t); }
     static void clog(String m) { try { Hook.log(m); } catch (Throwable ignored) {} }
 
     /** v112 Glass font: Bodoni Moda (SIL OFL, assets/GlassClock_OFL.txt) - a Didone like HyperOS 4's clock face. */
@@ -51,7 +52,7 @@ final class CosClock {
         if (gtried) return gface;
         gtried = true;
         try { gface = new Typeface.Builder(c.createPackageContext(MOD, 0).getAssets(), GFONT).build(); }
-        catch (Throwable t) { clog("glass font (assets): " + t); }
+        catch (Throwable t) { clog("glass font (assets): ", t); }
         if (gface == null) try {
             java.io.InputStream in = CosClock.class.getClassLoader().getResourceAsStream("assets/" + GFONT);
             if (in != null) {
@@ -64,7 +65,7 @@ final class CosClock {
                 android.graphics.fonts.Font f = new android.graphics.fonts.Font.Builder(bb).build();
                 gface = new Typeface.CustomFallbackBuilder(new android.graphics.fonts.FontFamily.Builder(f).build()).build();
             }
-        } catch (Throwable t) { clog("glass font (classloader): " + t); }
+        } catch (Throwable t) { clog("glass font (classloader): ", t); }
         clog(gface == null ? "glass font missing" : "glass font ok");
         return gface;
     }
@@ -92,7 +93,7 @@ final class CosClock {
         tried = true;
         try {
             face = new Typeface.Builder(c.createPackageContext(MOD, 0).getAssets(), FONT).build();
-        } catch (Throwable t) { clog("cos font (assets): " + t); }
+        } catch (Throwable t) { clog("cos font (assets): ", t); }
         if (face == null) try {          // package visibility fallback: read the asset straight from the module APK
             java.io.InputStream in = CosClock.class.getClassLoader().getResourceAsStream("assets/" + FONT);
             if (in != null) {
@@ -105,7 +106,7 @@ final class CosClock {
                 android.graphics.fonts.Font f = new android.graphics.fonts.Font.Builder(bb).build();
                 face = new Typeface.CustomFallbackBuilder(new android.graphics.fonts.FontFamily.Builder(f).build()).build();
             }
-        } catch (Throwable t) { clog("cos font (classloader): " + t); }
+        } catch (Throwable t) { clog("cos font (classloader): ", t); }
         if (face == null) { fallback = true; clog("cos font missing: fallback to stretched sans-serif"); }
         else {
             Paint p = new Paint(); p.setTypeface(face); p.setTextSize(1000f);
@@ -137,11 +138,6 @@ final class CosClock {
     static boolean hasPaint(int w, int h) { Integer k = (w << 11) | h; synchronized (VAR) { return VAR.containsKey(k); } }
 
     static float lerp(float a, float b, float t) { return a + (b - a) * t; }
-    static int lerpColor(int a, int b, float t) {
-        int r = 0;
-        for (int s = 0; s < 32; s += 8) r |= (Math.round(lerp((a >>> s) & 255, (b >>> s) & 255, t)) & 255) << s;
-        return r;
-    }
     static int shade(int c, float k) {
         return (c & 0xFF000000) | (Math.min(255, Math.round(((c >> 16) & 255) * k)) << 16)
             | (Math.min(255, Math.round(((c >> 8) & 255) * k)) << 8) | Math.min(255, Math.round((c & 255) * k));
@@ -365,7 +361,6 @@ final class CosClock {
     void digitsOf(int[] o) { int d = Math.max(0, kD); o[0] = d / 1000; o[1] = (d / 100) % 10; o[2] = (d / 10) % 10; o[3] = d % 10; }
     // v140: colour blend on top of the built colours (Adaptive: lock -> home colours through the unlock), no rebuild
     volatile int mixTop, mixBot; volatile float mixK;
-    Object glz;                                       // v145: ClockGlaze per-instance cache
     private int shTop, shBot;
     int colTop() { float k = mixK; return k > 0f ? Adapt.mix(kTop, mixTop, k) : kTop; }
     int colBot() { float k = mixK; return k > 0f ? Adapt.mix(kBot, mixBot, k) : kBot; }
@@ -397,8 +392,8 @@ final class CosClock {
         int mk = mask;
         if (gOn) { drawGlass(cv, a, ar, sMain, sRed, mk); return; }
         boolean ad = Adapt.on();
-        if (ad && (a > 0 || ar > 0)) try { glazeUnder(cv, a, ar, mk); } catch (Throwable t) { }
-        if (ad) a = Math.round(a * glazeA());
+        if (ad && (a > 0 || ar > 0)) try { adaptHalo(cv, a, ar, mk); } catch (Throwable t) { }
+        if (ad) a = Math.round(a * adaptAlpha());
         if (ar > 0 && (mk & 1) != 0) { fill.setShader(sRed); fill.setAlpha(ar); cv.drawPath(glyph[0], fill); }
         if (a > 0) {
             fill.setShader(sMain); fill.setAlpha(a);
@@ -410,33 +405,21 @@ final class CosClock {
             }
         }
         fill.setShader(null);
-        if (ad && a > 0) try { glazeSweep(cv, a, mk); } catch (Throwable t) { }
+        if (ad && a > 0) try { adaptSweep(cv, a, mk); } catch (Throwable t) { }
         if (matK > 0.004f && (a > 0 || ar > 0)) try { drawMat(cv, a, ar); } catch (Throwable t) { matK = 0; }
     }
 
-    /** v144: what the flat Adaptive fill draws on top of the digits (glint sweep, material), for ClockGlaze's path.
-     *  Local (clock) coordinates, same alphas as drawShaders. */
-    void glazeOver(Canvas cv, float alphaMain, float alphaRed) {
-        if (!built) return;
-        int a = Math.round(255 * Math.max(0f, Math.min(1f, alphaMain)));
-        int ar = Math.round(255 * Math.max(0f, Math.min(1f, alphaRed)));
-        a = Math.round(a * glazeA());
-        int mk = mask;
-        if (a > 0) try { glazeSweep(cv, a, mk); } catch (Throwable t) { }
-        if (matK > 0.004f && (a > 0 || ar > 0)) try { drawMat(cv, a, ar); } catch (Throwable t) { matK = 0; }
-    }
-
-    // ================================================================ v141: ColorOS 17 "glaze" look (Adaptive style)
+    // ================================================================ v141: the Adaptive style
     private final Paint gzSh = new Paint(Paint.ANTI_ALIAS_FLAG), gzSw = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path gzU = new Path(); private float gzR = -1f;
     // v143: by the brightest channel (the glaze light digits can be deep blue, relative luminance ~0.13; light >= 0.72, dark <= 0.66)
     private boolean darkDigits() { int c = colTop(); return Math.max((c >> 16) & 255, Math.max((c >> 8) & 255, c & 255)) < 176; }
     /** Digits are slightly see-through (the wallpaper glows through, like the glaze clocks); dark digits less so. */
-    private float glazeA() {
+    private float adaptAlpha() {
         return Math.max(0.3f, Math.min(1f, Lucent.g(darkDigits() ? "aodwp_cos_adapt_alpha_dark" : "aodwp_cos_adapt_alpha", darkDigits() ? 93 : 90) / 100f));
     }
     /** Soft halo in the opposite tone around (never under) the digits, so mid-tone wallpapers keep an edge. */
-    private void glazeUnder(Canvas cv, int a, int ar, int mk) {
+    private void adaptHalo(Canvas cv, int a, int ar, int mk) {
         boolean dark = darkDigits();
         // v143: the glaze clocks show no light halo around dark digits (aodwp_cos_adapt_shadow_dark, default 0)
         int k = dark ? Lucent.g("aodwp_cos_adapt_shadow_dark", 0) : Lucent.g("aodwp_cos_adapt_shadow", 0);
@@ -457,7 +440,7 @@ final class CosClock {
         } finally { cv.restoreToCount(sv); }
     }
     /** The glaze light sweep: a soft diagonal glint crossing the digits once after waking. */
-    private void glazeSweep(Canvas cv, int a, int mk) {
+    private void adaptSweep(Canvas cv, int a, int mk) {
         float t = Adapt.sweepT();
         if (t < 0f || bounds.isEmpty()) return;
         float w = bounds.width(), band = w * 0.35f;
@@ -720,22 +703,6 @@ final class CosClock {
         return new int[]{Adapt.mix(a[2], a[0], k), Adapt.mix(a[3], a[1], k)};
     }
 
-    /** v151: the lock-screen view's clock through the shared Glaze entry point (screen canvas = inverse view chain). */
-    private static final Matrix GVS = new Matrix(), GVZ = new Matrix();
-    private static String gvWhy = "";
-    static boolean glazeView(View v, Canvas cv, CosClock cc, float am, float ar) {
-        if (!Glaze.on()) return false;
-        try {
-            screenMatrix(v, GVS);
-            if (!GVS.invert(GVZ)) return false;
-            boolean ok = Glaze.draw(cv, GVZ, cc, am, ar, v.getContext());
-            if (ok && !Glaze.ready(v.getContext())) v.postInvalidateDelayed(120);
-            String w = ok ? "drawing" : "not drawn";
-            if (!w.equals(gvWhy)) { gvWhy = w; Hook.log("glaze view: " + w); }
-            return ok;
-        } catch (Throwable x) { Hook.log("glaze view: " + x); return false; }
-    }
-
     static void pose(CosClock cc, View v, int[] dg, float d, float sm, St s) {
         android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
         float dp = dm.density;
@@ -855,7 +822,7 @@ final class CosClock {
         if (WallClock.unlockArmed()) return;                    // v101: the wallpaper plays the morph; the view holds the lock pose
         unlockAt = SystemClock.uptimeMillis();
         final View v = lockView == null ? null : lockView.get();
-        if (v != null) try { v.post(new Runnable() { public void run() { v.postInvalidateOnAnimation(); } }); } catch (Throwable t) { clog("cos unlock post: " + t); }
+        if (v != null) try { v.post(new Runnable() { public void run() { v.postInvalidateOnAnimation(); } }); } catch (Throwable t) { clog("cos unlock post: ", t); }
     }
     /** 0 = lock pose, 1 = home pose. Resets itself once the keyguard is long gone. */
     static float unlockT() {
@@ -876,7 +843,7 @@ final class CosClock {
         final android.content.Context c = v.getContext().getApplicationContext();
         Runnable r = new Runnable() { public void run() {
             try { android.provider.Settings.Global.putInt(c.getContentResolver(), "aodwp_cos_clock_eff", y); }
-            catch (Throwable t) { clog("cos publish: " + t); }
+            catch (Throwable t) { clog("cos publish: ", t); }
         }};
         if (Clock.bg != null) Clock.bg.post(r); else new Thread(r).start();
     }
@@ -987,8 +954,8 @@ final class CosClock {
                         clog("wclock: learned AOD pos " + s.pos[0] + "," + s.pos[1] + " follow=" + s.hasFollow);
                     aodPos[0] = s.pos[0]; aodPos[1] = s.pos[1]; aodKnown = true;
                 }
-                String sig = (WallClock.session ? "X" : "x") + (awake ? "A" : "a") + (s.appear ? "P" : "p") + (wv < 1f ? "W" : "w") + (d >= 0.999f ? "1" : d <= 0.001f ? "0" : "m") + (s.wAnim ? "S" : "s");
-                if (!sig.equals(dbgSig)) { dbgSig = sig; clog("clockstate " + sig + " d=" + d + " pos=" + (int) s.pos[0] + "," + (int) s.pos[1] + " wake=" + s.wake + " raw=" + pinRaw + " t=" + SystemClock.uptimeMillis()); }
+                if (Hook.dbg()) { String sig = (WallClock.session ? "X" : "x") + (awake ? "A" : "a") + (s.appear ? "P" : "p") + (wv < 1f ? "W" : "w") + (d >= 0.999f ? "1" : d <= 0.001f ? "0" : "m") + (s.wAnim ? "S" : "s");
+                if (!sig.equals(dbgSig)) { dbgSig = sig; clog("clockstate " + sig + " d=" + d + " pos=" + (int) s.pos[0] + "," + (int) s.pos[1] + " wake=" + s.wake + " raw=" + pinRaw + " t=" + SystemClock.uptimeMillis()); } }
             } catch (Throwable ignored) {}
             if (grow != 1f || growY != 1f) cv.scale(grow, growY == 1f ? grow : growY, s.draw.bounds.centerX(), s.draw.bounds.centerY());
             if (Math.abs(s.ySc - 1f) > 0.0005f) cv.scale(1f, s.ySc, 0f, s.yTop);
@@ -996,9 +963,9 @@ final class CosClock {
             if (s.draw.matK > 0f && Mat.id(Mat.CLOCK) != 0) Mat.watch(v);
             cv.getMatrix(LM);                                     // v105: the stage draws this frame in the wallpaper
             boolean staged = Stage.publish(v, s, s.draw, aMain, aRed, d, LM, awake, layer >= 0 ? dep : 0f);
-            if (!staged && !glazeView(v, cv, s.draw, aMain, aRed) && !ClockFx.draw(v, cv, s, aMain, aRed, d, s.pxRange)) s.draw.draw(cv, aMain, aRed);   // v147: the glaze before ClockFx (its chromatic smear fought the glaze)
+            if (!staged && !ClockFx.draw(v, cv, s, aMain, aRed, d, s.pxRange)) s.draw.draw(cv, aMain, aRed);
         } finally { cv.restoreToCount(save); }
-        if (layer >= 0) { try { DepthClock.cut(v, cv, dep); } catch (Throwable t) { if (!cutErr) { cutErr = true; clog("depth cut: " + t); } } cv.restoreToCount(layer); }
+        if (layer >= 0) { try { DepthClock.cut(v, cv, dep); } catch (Throwable t) { if (!cutErr) { cutErr = true; clog("depth cut: ", t); } } cv.restoreToCount(layer); }
         if (s.animating || s.wAnim || s.fxActive || s.fadeAt != 0 || s.hlMov || WallClock.busy() || (unlockAt != 0 && u < 1f) || Adapt.sweepT() >= 0f) {
             SceneLight.busyUntil = SystemClock.uptimeMillis() + 500;
             v.postInvalidateOnAnimation();

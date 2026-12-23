@@ -139,15 +139,6 @@ class HyperGlass {
         if (INTS == null) { INTS = new Integer[1024]; for (int i = 0; i < INTS.length; i++) INTS[i] = i; }
         return v < INTS.length ? INTS[v] : Integer.valueOf(v);
     }
-    /** New BackgroundBlurDrawable for a ViewRootImpl, transparent colour (callers draw their own tint). */
-    static Drawable newBlur(Object vri, float corner) throws Throwable {
-        if (mCreate == null) mCreate = vri.getClass().getMethod("createBackgroundBlurDrawable");
-        Drawable b = (Drawable) mCreate.invoke(vri);
-        blurMethods(b);
-        mCorner.invoke(b, corner);
-        mColor.invoke(b, 0);
-        return b;
-    }
     static void blurRadius(Drawable b, int px) throws Throwable { ARG[0] = boxed(px); mRadius.invoke(b, ARG); ARG[0] = null; }
     static void setBlurCorner(Drawable b, float px) throws Throwable { ARG[0] = px; mCorner.invoke(b, ARG); ARG[0] = null; }
     static void setBlurColor(Drawable b, int argb) throws Throwable { ARG[0] = argb; mColor.invoke(b, ARG); ARG[0] = null; }
@@ -160,7 +151,7 @@ class HyperGlass {
         try {
             for (Drawable d : STATES.keySet()) { if (d == null) continue; if (n < out.length) out[n++] = d; need++; }
             for (Drawable d : GBS.keySet()) { if (d == null) continue; if (n < out.length) out[n++] = d; need++; }
-        } catch (Throwable t) { Hook.log("glass snapshot: " + t); }
+        } catch (Throwable t) { Hook.log("glass snapshot: ", t); }
         return need > out.length ? -need : n;
     }
 
@@ -238,7 +229,7 @@ class HyperGlass {
             cv.restoreToCount(sc);
             EP.setShader(null);
             return true;
-        } catch (Throwable t) { edgeBroken = true; Hook.log("glass edge: " + t); return false; }
+        } catch (Throwable t) { edgeBroken = true; Hook.log("glass edge: ", t); return false; }
     }
 
     static final Paint P = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -291,7 +282,7 @@ class HyperGlass {
                 b.setAlpha(alpha);
                 b.draw(cv);
                 blurred = true;
-            } catch (Throwable t) { Hook.log("glass blur: " + t); }
+            } catch (Throwable t) { Hook.log("glass blur: ", t); }
         }
         if (!blurred) {
             // fallback: opaque-ish tint like HyperOS' no-blur fallback (#ffffff / #1a1a1b)
@@ -341,7 +332,7 @@ class HyperGlass {
                         paint(c, getBounds(), dp(ctx, g("aodwp_hglass_corner", 20)), W, v, ctx, st, a, this);
                     }
                 }
-            } catch (Throwable t) { Hook.log("glassbg: " + t); }
+            } catch (Throwable t) { Hook.log("glassbg: ", t); }
             super.draw(c);
         }
     }
@@ -357,7 +348,7 @@ class HyperGlass {
             v.setBackground(gb);
             GBS.put(gb, Boolean.TRUE);
             vriOf(v);
-        } catch (Throwable t) { Hook.log("glass ensure: " + t); }
+        } catch (Throwable t) { Hook.log("glass ensure: ", t); }
     }
 
     static final android.view.ViewOutlineProvider OUT = new android.view.ViewOutlineProvider() {
@@ -385,11 +376,12 @@ class HyperGlass {
         return false;
     }
 
+    private static Field fOuter, fInvDel;
     static void setPriority(XC_MethodHook h) {
         try {
             Field f = Class.forName("de.robv.android.xposed.callbacks.XCallback").getField("priority");
             f.setInt(h, 10000); // PRIORITY_HIGHEST: run before Lucent's hookDraw
-        } catch (Throwable t) { Hook.log("glass prio: " + t); }
+        } catch (Throwable t) { Hook.log("glass prio: ", t); }
     }
 
     static void install(ClassLoader cl) {
@@ -412,7 +404,7 @@ class HyperGlass {
                                     v.setOutlineProvider(OUT);
                                     v.setClipToOutline(true);
                                 }
-                            } catch (Throwable t) { Hook.log("glass clip: " + t); }
+                            } catch (Throwable t) { Hook.log("glass clip: ", t); }
                         }
                     };
                     for (String m : new String[]{"enforceRoundedCorners", "resetRoundedCorners"}) {
@@ -429,7 +421,7 @@ class HyperGlass {
                         try { vriOf(((android.app.Activity) p.thisObject).getWindow().getDecorView()); } catch (Throwable ignored) {}
                     }
                 });
-            } catch (Throwable t) { Hook.log("glass resume: " + t); }
+            } catch (Throwable t) { Hook.log("glass resume: ", t); }
 
             // 3) open-folder panel marker (com.nothing.launcher.folder.j, field f21316n = Folder view)
             try {
@@ -441,7 +433,7 @@ class HyperGlass {
                         @Override protected void afterHookedMethod(MethodHookParam p) { CUR_FOLDER.remove(); }
                     });
                 }
-            } catch (Throwable t) { Hook.log("glass folder marker: " + t); }
+            } catch (Throwable t) { Hook.log("glass folder marker: ", t); }
 
             // 4) Nothing cards, folder icon, open folder: take over FrostedBackdropDrawable.draw
             Class<?> d = XposedHelpers.findClassIfExists("com.nothing.commBase.frosted.stdview.FrostedBackdropDrawable", cl);
@@ -467,10 +459,10 @@ class HyperGlass {
                             } else if (cb != null) { // PreviewBackground$1 (folder icon) -> this$0.mInvalidateDelegate
                                 kind = F; take = g("aodwp_hglass_folder", 1) == 1;
                                 try {
-                                    Field o = cb.getClass().getDeclaredField("this$0"); o.setAccessible(true);
-                                    Object pb = o.get(cb);
-                                    Field iv = pb.getClass().getDeclaredField("mInvalidateDelegate"); iv.setAccessible(true);
-                                    v = (View) iv.get(pb);
+                                    if (fOuter == null || fOuter.getDeclaringClass() != cb.getClass()) { fOuter = cb.getClass().getDeclaredField("this$0"); fOuter.setAccessible(true); }
+                                    Object pb = fOuter.get(cb);
+                                    if (fInvDel == null) { fInvDel = pb.getClass().getDeclaredField("mInvalidateDelegate"); fInvDel.setAccessible(true); }
+                                    v = (View) fInvDel.get(pb);
                                 } catch (Throwable ignored) {}
                             } else if (folderJ != null) { // open-folder panel
                                 kind = F; take = g("aodwp_hglass_folder", 1) == 1;
@@ -488,15 +480,15 @@ class HyperGlass {
                                 STATES.put(self, h[0]);
                                 p.setResult(null);
                             }
-                        } catch (Throwable t) { Hook.log("glass frosted: " + t); }
+                        } catch (Throwable t) { Hook.log("glass frosted: ", t); }
                     }
                 };
                 setPriority(dh);
                 XposedBridge.hookMethod(d.getDeclaredMethod("draw", Canvas.class), dh);
             } else Hook.log("glass: no FrostedBackdropDrawable");
             Hook.log("glass hooks ok");
-            try { CosFolder.install(cl); } catch (Throwable t) { Hook.log("cosf: " + t); }
-            try { BigGlass.install(cl); } catch (Throwable t) { Hook.log("bglass: " + t); }
-        } catch (Throwable t) { Hook.log("glass install: " + t); }
+            try { CosFolder.install(cl); } catch (Throwable t) { Hook.log("cosf: ", t); }
+            try { BigGlass.install(cl); } catch (Throwable t) { Hook.log("bglass: ", t); }
+        } catch (Throwable t) { Hook.log("glass install: ", t); }
     }
 }

@@ -100,7 +100,7 @@ final class Tone {
                     if (chroma > best) { best = chroma; r = hsv; }
                 }
             }
-        } catch (Throwable t) { Hook.log("tone: " + t); }
+        } catch (Throwable t) { Hook.log("tone: ", t); }
         if (lock) { hsvLock = r; lockOk = ok; lockAt = now; } else { hsvHome = r; homeOk = ok; homeAt = now; }
         return r;
     }

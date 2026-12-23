@@ -70,7 +70,7 @@ final class LiveBlur {
     };
 
     static void fail(String w, Throwable t) {
-        broken = true; Hook.log("lblur " + w + ": " + t);
+        broken = true; Hook.log("lblur " + w + ": ", t);
         try { releaseAll(); } catch (Throwable ignored) {}
     }
 
@@ -211,7 +211,7 @@ final class LiveBlur {
             Object r = mApplyOnDraw.invoke(vri, TX);
             merged = true;
             if (!logged) { logged = true; Hook.log("lblur synced=" + r); }
-        } catch (Throwable t) { if (!logged) { logged = true; Hook.log("lblur no applyTransactionOnDraw: " + t); } }
+        } catch (Throwable t) { if (!logged) { logged = true; Hook.log("lblur no applyTransactionOnDraw: ", t); } }
         if (!merged) TX.apply();
         // applyTransactionOnDraw merges (and so empties) TX; the object stays reusable
     }

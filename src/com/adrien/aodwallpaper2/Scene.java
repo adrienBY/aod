@@ -70,12 +70,12 @@ final class Scene {
         try {
             app.registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent i) {
-                    try { onStamp(c, i.getLongExtra("at", 0)); } catch (Throwable t) { Hook.log("scene stamp: " + t); }
+                    try { onStamp(c, i.getLongExtra("at", 0)); } catch (Throwable t) { Hook.log("scene stamp: ", t); }
                 }
             }, new IntentFilter(ACTION), Context.RECEIVER_EXPORTED);
             Hook.log("scene receiver ok");
-            try { Curtain.init(app); } catch (Throwable t) { Hook.log("curtain init: " + t); }
-        } catch (Throwable t) { Hook.log("scene receiver: " + t); }
+            try { Curtain.init(app); } catch (Throwable t) { Hook.log("curtain init: ", t); }
+        } catch (Throwable t) { Hook.log("scene receiver: ", t); }
     }
 
     static void onStamp(final Context c, long at) {
@@ -83,8 +83,8 @@ final class Scene {
         long n = now();
         if (at <= 0 || n - at > 1500 || at > n) at = n;
         stampAt = at;
-        try { WallDim.lock(n); } catch (Throwable t) { Hook.log("walldim lock: " + t); }
-        try { Curtain.begin(); } catch (Throwable t) { Hook.log("curtain begin: " + t); }
+        try { WallDim.lock(n); } catch (Throwable t) { Hook.log("walldim lock: ", t); }
+        try { Curtain.begin(); } catch (Throwable t) { Hook.log("curtain begin: ", t); }
         startedAt = 0;
         // v77c: the AOD clock timeline starts with the scene (Run.begin), or at the press if SystemUI cannot run it
         Hook.log("scene: power press stamp, broadcast lag " + (n - at) + " ms (t=" + n + ")");
@@ -95,7 +95,7 @@ final class Scene {
                 Hook.log("scene: no keyguard-appearing transition " + g("aodwp_scene_force_ms", 350) + " ms after the press -> launcher fades itself");
                 try { CosClock.sceneAt = st; } catch (Throwable ignored) {}
                 forceLauncher();
-            } catch (Throwable t) { Hook.log("scene force: " + t); }
+            } catch (Throwable t) { Hook.log("scene force: ", t); }
         } }, Math.max(100, g("aodwp_scene_force_ms", 350)));
     }
 
@@ -108,10 +108,10 @@ final class Scene {
             final Class<?> cbI = XposedHelpers.findClass("com.android.wm.shell.transition.Transitions$TransitionFinishCallback", cl);
             XposedBridge.hookAllMethods(kth, "startAnimation", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
-                    try { start1(p, cl, cbI); } catch (Throwable t) { Hook.log("scene start: " + t); abortStart(); }
+                    try { start1(p, cl, cbI); } catch (Throwable t) { Hook.log("scene start: ", t); abortStart(); }
                 }
                 @Override protected void afterHookedMethod(MethodHookParam p) {
-                    try { start2(p); } catch (Throwable t) { Hook.log("scene start2: " + t); Run r = cur; if (r != null) r.endNow("exception"); }
+                    try { start2(p); } catch (Throwable t) { Hook.log("scene start2: ", t); Run r = cur; if (r != null) r.endNow("exception"); }
                 }
             });
             // v77m: Nothing's A16 lock screen is a compose "scene": Gone -> Lockscreen runs a ~600 ms built-in transition and
@@ -134,13 +134,13 @@ final class Scene {
                                     snap.invoke(p.thisObject, p.args[0], p.args[1] + " (aodwp snap)", p.args[5], p.args[3]);
                                     p.setResult(null);
                                     Hook.log("scene: Lockscreen scene SNAPPED (no 600 ms transition), " + age + " ms after the press");
-                                } catch (Throwable t) { Hook.log("scene snap: " + t); }
+                                } catch (Throwable t) { Hook.log("scene snap: ", t); }
                             }
                         });
                         Hook.log("scene snap hook ok");
                     }
                 }
-            } catch (Throwable t) { Hook.log("scene snap hook: " + t); }
+            } catch (Throwable t) { Hook.log("scene snap hook: ", t); }
             XposedBridge.hookAllMethods(kth, "mergeAnimation", new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam p) {
                     try {
@@ -150,7 +150,7 @@ final class Scene {
                         Hook.log("scene: mergeAnimation while playing (type=" + (info == null ? "?" : String.valueOf(XposedHelpers.callMethod(info, "getType")))
                             + " flags=" + (info == null ? "?" : hex((Integer) XposedHelpers.callMethod(info, "getFlags"))) + ") -> end now");
                         if (p.args[4] == r.token) r.merging = true;
-                    } catch (Throwable t) { Hook.log("scene merge: " + t); }
+                    } catch (Throwable t) { Hook.log("scene merge: ", t); }
                 }
             });
             XposedBridge.hookAllMethods(kth, "onTransitionConsumed", new XC_MethodHook() {
@@ -158,14 +158,14 @@ final class Scene {
                     try {
                         Run r = cur;
                         if (r != null && p.args.length > 0 && p.args[0] == r.token) { r.merging = true; Hook.log("scene: transition consumed -> end now"); }
-                    } catch (Throwable t) { Hook.log("scene consumed: " + t); }
+                    } catch (Throwable t) { Hook.log("scene consumed: ", t); }
                 }
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     try { Run r = cur; if (r != null && r.merging && p.args.length > 0 && p.args[0] == r.token) r.endNow("consumed"); } catch (Throwable t) { }
                 }
             });
             Hook.log("scene hooks ok (KeyguardTransitionHandler)");
-        } catch (Throwable t) { Hook.log("scene hooks: " + t); }
+        } catch (Throwable t) { Hook.log("scene hooks: ", t); }
     }
 
     static final ThreadLocal<Run> PENDING = new ThreadLocal<>();
@@ -202,7 +202,7 @@ final class Scene {
                 if (opening && at == 1) app = true;              // an app task (unlocking into an app)
                 roles.append(i == 0 ? "" : " ").append("m").append(md).append("/f").append(hex(fl)).append("/a").append(at);
             }
-            try { WallClock.unlockGo(n, home, app, roles.toString()); } catch (Throwable t) { Hook.log("wclock unlock go: " + t); }
+            try { WallClock.unlockGo(n, home, app, roles.toString()); } catch (Throwable t) { Hook.log("wclock unlock go: ", t); }
         }
         if (cur != null && (cur.finished || n - cur.pre > 4000)) cur = null;   // stale run (never started) must not block later locks
         if (!appear || !owner() || cur != null) return;
@@ -281,7 +281,7 @@ final class Scene {
             if (c == null) return;
             c.sendBroadcast(new Intent(ACTION_DONE).putExtra("wait", waitMs));
             Hook.log("scene: SCENE_DONE sent to system_server (" + why + ", sleep in " + waitMs + " ms) t=" + now());
-        } catch (Throwable t) { Hook.log("scene done: " + t); }
+        } catch (Throwable t) { Hook.log("scene done: ", t); }
     }
 
     static void forceLauncher() {
@@ -290,7 +290,7 @@ final class Scene {
         try {
             Context c = Lucent.ctx();
             if (c != null) c.sendBroadcast(new Intent(Home.ACTION_OUT).setPackage("com.nothing.launcher").putExtra("force", true));
-        } catch (Throwable t) { Hook.log("scene forceLauncher: " + t); }
+        } catch (Throwable t) { Hook.log("scene forceLauncher: ", t); }
     }
 
     // ---------------------------------------------------------------- the scene
@@ -322,18 +322,18 @@ final class Scene {
             boolean dimOn = dim > 0f && mm != 0 && (mm == 2 || !AodDim.superWallpaper()) && !WallDim.handles();   // v79: the wallpaper dims itself
             boolean shade = dimOn && ShadeDim.on() && walls.isEmpty();   // v77h: a wallpaper-borne mask carries the dim by itself
             if (shade) ShadeDim.start(n, dur, dim);
-            try { ShadeDim.kgStart(n); } catch (Throwable t) { Hook.log("kgfade: " + t); }
+            try { ShadeDim.kgStart(n); } catch (Throwable t) { Hook.log("kgfade: ", t); }
             maskDim = dim; maskOnWall = !walls.isEmpty();
             boolean useMask = dimOn && (!walls.isEmpty() || rootLeash != null);   // v77g: always: it carries the dim until the shade shows
             Looper lp = Looper.myLooper();
             h = new Handler(lp != null ? lp : Looper.getMainLooper());
-            if (useMask) try { mask = makeMask(); maskSC = mask; } catch (Throwable t) { Hook.log("scene mask: " + t); mask = null; }
+            if (useMask) try { mask = makeMask(); maskSC = mask; } catch (Throwable t) { Hook.log("scene mask: ", t); mask = null; }
             floorAlpha = 0f; aodPending = false; maskReleased = false; releasedFloor = false;
             if (dimOn && !shade) startPump(dimOn);
             try {
                 for (SurfaceControl w : walls) if (w.isValid()) { XposedHelpers.callMethod(tx, "show", w); tx.setAlpha(w, 1f); }
                 tx.apply();
-            } catch (Throwable t) { Hook.log("scene wallpaper keep: " + t); }
+            } catch (Throwable t) { Hook.log("scene wallpaper keep: ", t); }
             Hook.log("scene: START homes=" + homes.size() + " walls=" + walls.size() + " mask=" + (mask != null) + " dim=" + dim + " dur=" + dur
                 + " t0 offset=" + (n - t0) + " ms (before start), handler setup " + (n - pre) + " ms, t=" + n);
             h.postDelayed(new Runnable() { public void run() {
@@ -345,12 +345,12 @@ final class Scene {
                     fc = new Choreographer.FrameCallback() {
                         @Override public void doFrame(long ns) {
                             if (finished || failed) return;
-                            try { frame(ns / 1000000L); } catch (Throwable t) { Hook.log("scene frame: " + t); endNow("frame exception"); return; }
+                            try { frame(ns / 1000000L); } catch (Throwable t) { Hook.log("scene frame: ", t); endNow("frame exception"); return; }
                             if (!sceneDone) ch.postFrameCallback(this);
                         }
                     };
                     ch.postFrameCallback(fc);
-                } catch (Throwable t) { Hook.log("scene choreographer: " + t); endNow("no choreographer"); }
+                } catch (Throwable t) { Hook.log("scene choreographer: ", t); endNow("no choreographer"); }
             } });
         }
 
@@ -360,7 +360,7 @@ final class Scene {
             Object b = new SurfaceControl.Builder();
             XposedHelpers.callMethod(b, "setName", "aodwp-dim");
             XposedHelpers.callMethod(b, "setParent", parent);
-            try { XposedHelpers.callMethod(b, "setColorLayer"); } catch (Throwable t) { Hook.log("scene setColorLayer: " + t); throw t; }
+            try { XposedHelpers.callMethod(b, "setColorLayer"); } catch (Throwable t) { Hook.log("scene setColorLayer: ", t); throw t; }
             try { XposedHelpers.callMethod(b, "setCallsite", "aodwp"); } catch (Throwable ignored) {}
             SurfaceControl m = (SurfaceControl) XposedHelpers.callMethod(b, "build");
             int w = 0, hh = 0;
@@ -372,7 +372,7 @@ final class Scene {
             XposedHelpers.callMethod(tx, "setColor", m, new float[]{0f, 0f, 0f});
             tx.setAlpha(m, 0f);
             tx.setLayer(m, under ? 1000 : -10000);     // in the root: below the fading home, above the wallpaper
-            try { XposedHelpers.callMethod(tx, "setCrop", m, new Rect(0, 0, w, hh)); } catch (Throwable t) { Hook.log("scene setCrop: " + t); }
+            try { XposedHelpers.callMethod(tx, "setCrop", m, new Rect(0, 0, w, hh)); } catch (Throwable t) { Hook.log("scene setCrop: ", t); }
             XposedHelpers.callMethod(tx, "show", m);
             tx.apply();
             Hook.log("scene: dim layer created " + w + "x" + hh + (under ? " under wallpaper leash" : " at the bottom of the transition root"));
@@ -394,7 +394,7 @@ final class Scene {
             tx.apply();
         }
 
-        void applyEnd() { try { setAt(0f, dim); } catch (Throwable t) { Hook.log("scene applyEnd: " + t); } }
+        void applyEnd() { try { setAt(0f, dim); } catch (Throwable t) { Hook.log("scene applyEnd: ", t); } }
 
         /** Shell's finish callback (stock appear runner finished, or the merge / consume path cancelled it). */
         void onShellFinish(final Object wct) {
@@ -404,7 +404,7 @@ final class Scene {
                     Hook.log("scene: stock appear runner finished (merging=" + merging + ", sceneDone=" + sceneDone + ") t=" + now());
                     if (merging) endNow("merge/consume");
                     else maybeFinish();
-                } catch (Throwable t) { Hook.log("scene onShellFinish: " + t); endNow("exception"); }
+                } catch (Throwable t) { Hook.log("scene onShellFinish: ", t); endNow("exception"); }
             } };
             if (h != null && Looper.myLooper() != h.getLooper()) h.post(r); else r.run();
         }
@@ -428,7 +428,7 @@ final class Scene {
                     for (SurfaceControl l : homes) if (l.isValid()) finishT.setAlpha(l, 1f);
                     for (SurfaceControl w : walls) if (w.isValid()) { XposedHelpers.callMethod(finishT, "show", w); finishT.setAlpha(w, 1f); }
                 }
-            } catch (Throwable t) { Hook.log("scene finishT: " + t); }
+            } catch (Throwable t) { Hook.log("scene finishT: ", t); }
             MAIN.removeCallbacks(FAILSAFE); MAIN.postDelayed(FAILSAFE, 2500 + 700);
             sendDone(Math.max(0, g("aodwp_scene_sleep_after_ms", 30)), "scene end");
             if (aodPending) { aodPending = false; handover(); }
@@ -438,7 +438,7 @@ final class Scene {
                 Method m = cbI.getMethod("onTransitionFinished", Class.forName("android.window.WindowContainerTransaction"));
                 m.invoke(realCb, runnerWct);
                 Hook.log("scene: shell finish called (" + why + ") mask=" + (mask != null) + " floor=" + floorAlpha + " t=" + endedAt);
-            } catch (Throwable t) { Hook.log("scene shell finish: " + t); }
+            } catch (Throwable t) { Hook.log("scene shell finish: ", t); }
         }
     }
 
@@ -480,7 +480,7 @@ final class Scene {
                     try { if (recent() && p.args.length > 0 && p.args[0] instanceof Enum) Hook.log("scene dbg scrim state -> " + ((Enum<?>) p.args[0]).name() + " t=" + now()); } catch (Throwable ignored) {}
                 }
             });
-        } catch (Throwable t) { Hook.log("scene dbg scrim: " + t); }
+        } catch (Throwable t) { Hook.log("scene dbg scrim: ", t); }
         try {
             Class<?> dm = XposedHelpers.findClassIfExists("com.android.systemui.doze.DozeMachine", cl);
             if (dm != null) XposedBridge.hookAllMethods(dm, "transitionTo", new XC_MethodHook() {
@@ -489,7 +489,7 @@ final class Scene {
                     try { if (recent() && p.args.length > 0 && p.args[0] instanceof Enum) Hook.log("scene dbg doze -> " + ((Enum<?>) p.args[0]).name() + " t=" + now()); } catch (Throwable ignored) {}
                 }
             });
-        } catch (Throwable t) { Hook.log("scene dbg doze: " + t); }
+        } catch (Throwable t) { Hook.log("scene dbg doze: ", t); }
     }
 
     // ---------------------------------------------------------------- the dim: scrim_behind floor + early SurfaceControl layer
@@ -544,7 +544,7 @@ final class Scene {
                 }
             });
             Hook.log("scene scrim hooks ok");
-        } catch (Throwable t) { Hook.log("scene scrim hooks: " + t); }
+        } catch (Throwable t) { Hook.log("scene scrim hooks: ", t); }
     }
 
     static volatile boolean pushing;
@@ -555,7 +555,7 @@ final class Scene {
         try {
             pushing = true;
             XposedHelpers.callMethod(v, "setViewAlpha", rawBehind);
-        } catch (Throwable t) { Hook.log("scene push: " + t); }
+        } catch (Throwable t) { Hook.log("scene push: ", t); }
         finally { pushing = false; }
     }
 
@@ -605,7 +605,7 @@ final class Scene {
             SurfaceControl m = maskSC;
             s += " mask=" + (m != null && m.isValid()) + " t=" + now();
             Hook.log(s);
-        } catch (Throwable t) { Hook.log("scene probe: " + t); }
+        } catch (Throwable t) { Hook.log("scene probe: ", t); }
     }
 
     static final Runnable FAILSAFE = new Runnable() { public void run() { releaseMask("failsafe"); releaseFloor("failsafe"); } };
@@ -661,7 +661,7 @@ final class Scene {
                         tx.setAlpha(m, a); tx.apply();
                         if (f >= 1f) releaseMask("AOD dim took over");
                         else Choreographer.getInstance().postFrameCallback(this);
-                    } catch (Throwable t) { Hook.log("scene mask fade: " + t); releaseMask("fade error"); }
+                    } catch (Throwable t) { Hook.log("scene mask fade: ", t); releaseMask("fade error"); }
                 }
             });
         } });
@@ -678,7 +678,7 @@ final class Scene {
             t.apply();
             try { m.release(); } catch (Throwable ignored) {}
             Hook.log("scene: dim layer removed (" + why + ") t=" + now());
-        } catch (Throwable t) { Hook.log("scene release: " + t); }
+        } catch (Throwable t) { Hook.log("scene release: ", t); }
     }
 
     /** Keyguard going away / wake: drop everything that is still around. */

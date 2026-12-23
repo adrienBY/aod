@@ -64,6 +64,7 @@ import java.util.Locale;
 final class LockWidgets {
     static int g(String k, int d) { return Lucent.g(k, d); }
     static boolean on() { return g("aodwp_lw", 1) == 1; }
+    static void log(String s, Throwable t) { Hook.log("lw: " + s, t); }
     static void log(String s) { try { Hook.log("lw: " + s); } catch (Throwable ignored) {} }
     static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -92,7 +93,7 @@ final class LockWidgets {
             root.addView(h, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h.rowPx()));
             host = h;
             log("row attached in " + root.getClass().getSimpleName());
-        } catch (Throwable t) { log("attach: " + t); }
+        } catch (Throwable t) { log("attach: ", t); }
     }
 
     /** Extra clock height so Nothing lays the notifications out below the row (lock pose only). */
@@ -163,7 +164,7 @@ final class LockWidgets {
                 texBw = bw; texBh = bh; tex = s;
                 log("lock glass texture " + tw + "x" + th2 + " from " + bw + "x" + bh + " " + fb.getConfig());
                 MAIN.post(INV);
-            } catch (Throwable t) { log("texture: " + t); }
+            } catch (Throwable t) { log("texture: ", t); }
             finally { if (tmp != null) try { tmp.recycle(); } catch (Throwable ignored) {} texBusy = false; }
         } }, "aodwp-lw-tex");
         th.setPriority(Thread.MIN_PRIORITY + 1);
@@ -230,7 +231,7 @@ final class LockWidgets {
         if (batReg) return; batReg = true;
         IntentFilter f = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
         Intent st;
-        try { st = c.registerReceiver(BAT_R, f, null, MAIN); } catch (Throwable t) { st = null; log("battery: " + t); }
+        try { st = c.registerReceiver(BAT_R, f, null, MAIN); } catch (Throwable t) { st = null; log("battery: ", t); }
         readBat(st);
     }
     static long alarmAt; static long alarmReadAt;
@@ -265,7 +266,7 @@ final class LockWidgets {
         Thread th = new Thread(new Runnable() { @Override public void run() {
             try { android.net.TrafficStats.setThreadStatsTag(0xA0D2); } catch (Throwable ignored) {}
             try { fetch(c); wxFailed = false; }
-            catch (Throwable t) { wxFailed = true; log("weather: " + t); }
+            catch (Throwable t) { wxFailed = true; log("weather: ", t); }
             finally { wxBusy = false; MAIN.post(INV); }
         } }, "aodwp-lw-wx");
         th.setPriority(Thread.MIN_PRIORITY + 1);
@@ -304,7 +305,7 @@ final class LockWidgets {
                     } catch (Throwable ignored) {}
                 }
                 if (best != null) { lat = best.getLatitude(); lon = best.getLongitude(); have = true; src = "system"; }
-            } catch (Throwable t) { log("location: " + t); }
+            } catch (Throwable t) { log("location: ", t); }
         }
         if (have) {
             try {
@@ -315,7 +316,7 @@ final class LockWidgets {
                     if (l == null || l.isEmpty()) l = a.get(0).getSubAdminArea();
                     if (l != null) city = l;
                 }
-            } catch (Throwable t) { log("geocoder: " + t); }
+            } catch (Throwable t) { log("geocoder: ", t); }
         } else {
             long now = System.currentTimeMillis();
             if (ipAt == 0 || now - ipAt > 6 * 3600000L) {
@@ -344,7 +345,7 @@ final class LockWidgets {
             JSONObject o = new JSONObject();
             o.put("t", w.t); o.put("hi", w.hi); o.put("lo", w.lo); o.put("code", w.code); o.put("day", w.day); o.put("city", w.city); o.put("at", w.at);
             FileOutputStream fo = new FileOutputStream(cacheFile(c)); fo.write(o.toString().getBytes("UTF-8")); fo.close();
-        } catch (Throwable t) { log("cache write: " + t); }
+        } catch (Throwable t) { log("cache write: ", t); }
     }
     static void loadCache(Context c) {
         try {
@@ -357,7 +358,7 @@ final class LockWidgets {
             w.t = (float) o.getDouble("t"); w.hi = (float) o.getDouble("hi"); w.lo = (float) o.getDouble("lo");
             w.code = o.getInt("code"); w.day = o.optBoolean("day", true); w.city = o.optString("city", ""); w.at = o.getLong("at");
             wx = w; wxGen++;
-        } catch (Throwable t) { log("cache read: " + t); }
+        } catch (Throwable t) { log("cache read: ", t); }
     }
 
     // ================================================================ weather text and icon kinds
@@ -407,7 +408,7 @@ final class LockWidgets {
         try {
             numTf = new Typeface.Builder(c.createPackageContext(CosClock.MOD, 0).getAssets(), "OPPOSans4.0No.ttf")
                     .setFontVariationSettings("'wght' 560").build();
-        } catch (Throwable t) { log("digit font: " + t); }
+        } catch (Throwable t) { log("digit font: ", t); }
         try { txtTf = Typeface.create(Typeface.SANS_SERIF, 500, false); } catch (Throwable t) { txtTf = Typeface.DEFAULT_BOLD; }
         if (numTf == null) numTf = txtTf;
     }
@@ -651,7 +652,7 @@ final class LockWidgets {
         final Rect RI = new Rect();
         boolean logged;
         final ViewTreeObserver.OnPreDrawListener pre = new ViewTreeObserver.OnPreDrawListener() {
-            @Override public boolean onPreDraw() { try { update(); } catch (Throwable t) { log("update: " + t); } return true; }
+            @Override public boolean onPreDraw() { try { update(); } catch (Throwable t) { log("update: ", t); } return true; }
         };
 
         Host(Context c) {
@@ -732,7 +733,7 @@ final class LockWidgets {
         @Override protected void onDraw(Canvas cv) {
             dirty = false;
             int sv = cv.save();
-            try { drawCards(cv); } catch (Throwable t) { log("draw: " + t); ShaderGlass.extTex = null; }
+            try { drawCards(cv); } catch (Throwable t) { log("draw: ", t); ShaderGlass.extTex = null; }
             finally { cv.restoreToCount(sv); }
         }
 
@@ -753,7 +754,7 @@ final class LockWidgets {
                         Bitmap nb = build(c, k.kind, Math.round(k.r.width()), Math.round(k.r.height()), dp);
                         if (k.bm != null) k.bm.recycle();
                         k.bm = nb; k.key = key;
-                    } catch (Throwable e) { log("card " + k.kind + ": " + e); }
+                    } catch (Throwable e) { log("card " + k.kind + ": ", e); }
                 }
                 RI.set(Math.round(k.r.left), Math.round(k.r.top), Math.round(k.r.right), Math.round(k.r.bottom));
                 boolean drawn = false, sg = false;

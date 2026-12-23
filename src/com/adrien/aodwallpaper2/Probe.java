@@ -3,7 +3,7 @@ package com.adrien.aodwallpaper2;
 import android.os.SystemClock;
 
 /**
- * v105 Phase 0 probes (log only, aodwp_probe=0 silences them). One lock cycle answers what the custom lock layer needs:
+ * v105 Phase 0 probes (log only, with aodwp_debug = 1). One lock cycle answers what the custom lock layer needs:
  * which doze states and display power states the phone goes through, and whether the wallpaper and the clock view
  * still draw (and how often) in each of them - i.e. can the wallpaper own the clock on the AOD.
  * A line on every doze/display change with the draw counts of the state just left, plus the first draws of each state
@@ -12,7 +12,7 @@ import android.os.SystemClock;
 final class Probe {
     private Probe() {}
 
-    static boolean on() { return Lucent.g("aodwp_probe", 1) == 1; }
+    static boolean on() { return Hook.dbg(); }
 
     private static volatile String doze = "?";
     private static volatile int disp = -1;

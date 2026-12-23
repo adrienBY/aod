@@ -130,7 +130,7 @@ final class CosFolder {
                         if (!(p.method instanceof Method) || ((Method) p.method).getReturnType() != void.class) return;
                         if (on() && open(p.thisObject)) p.setResult(null);
                     }
-                    catch (Throwable t) { Hook.log("cosf open: " + t); }
+                    catch (Throwable t) { Hook.log("cosf open: ", t); }
                 }
             };
             prio(open, 40); // after Fx (50): it still pushes the wallpaper zoom-in; we reset it on close
@@ -144,7 +144,7 @@ final class CosFolder {
                         try {
                             Panel c = cur;
                             if (c != null && c.act == p.thisObject && c.showing && !c.closing) { c.close(true); p.setResult(null); }
-                        } catch (Throwable t) { Hook.log("cosf home: " + t); }
+                        } catch (Throwable t) { Hook.log("cosf home: ", t); }
                     }
                 }).size();
                 XC_MethodHook gone = new XC_MethodHook() {
@@ -153,7 +153,7 @@ final class CosFolder {
                             Panel c = cur;
                             if (c != null && c.act == p.thisObject) c.closeNow(true);
                             if (last != null && last.act == p.thisObject && "onDestroy".equals(p.method.getName())) last = null;
-                        } catch (Throwable t) { Hook.log("cosf stop: " + t); }
+                        } catch (Throwable t) { Hook.log("cosf stop: ", t); }
                     }
                 };
                 m += XposedBridge.hookAllMethods(la, "onResume", new XC_MethodHook() {
@@ -161,7 +161,7 @@ final class CosFolder {
                         try {
                             Panel c = cur;
                             if (c != null && c.act == p.thisObject && c.showing) c.hold(700);
-                        } catch (Throwable t) { Hook.log("cosf resume: " + t); }
+                        } catch (Throwable t) { Hook.log("cosf resume: ", t); }
                     }
                 }).size();
                 m += XposedBridge.hookAllMethods(la, "onStop", gone).size();
@@ -176,7 +176,7 @@ final class CosFolder {
                         try {
                             Panel c = cur;
                             if (c != null && c.act == p.thisObject && p.args.length > 0 && p.args[0] != NORMAL) c.handover();   // v90: no snap mid-gesture
-                        } catch (Throwable t) { Hook.log("cosf state: " + t); }
+                        } catch (Throwable t) { Hook.log("cosf state: ", t); }
                     }
                 }).size();
                 XC_MethodHook back = new XC_MethodHook() {
@@ -184,19 +184,19 @@ final class CosFolder {
                         try {
                             Panel c = cur;
                             if (c != null && c.act == p.thisObject && c.showing && !c.closing) { c.close(true); p.setResult(null); }
-                        } catch (Throwable t) { Hook.log("cosf back: " + t); }
+                        } catch (Throwable t) { Hook.log("cosf back: ", t); }
                     }
                 };
                 m += XposedBridge.hookAllMethods(la, "onBackPressed", back).size();
                 m += XposedBridge.hookAllMethods(Activity.class, "onBackPressed", back).size();
             }
             Hook.log("cosf hooks open=" + n + " launcher=" + m);
-        } catch (Throwable t) { Hook.log("cosf install: " + t); }
+        } catch (Throwable t) { Hook.log("cosf install: ", t); }
     }
 
     static void prio(XC_MethodHook h, int v) {
         try { Field f = Class.forName("de.robv.android.xposed.callbacks.XCallback").getField("priority"); f.setAccessible(true); f.setInt(h, v); }
-        catch (Throwable t) { Hook.log("cosf prio: " + t); }
+        catch (Throwable t) { Hook.log("cosf prio: ", t); }
     }
 
     @SuppressWarnings("unchecked")
@@ -208,7 +208,7 @@ final class CosFolder {
                 if (mContents == null) fContents = field(info.getClass(), "contents");
             }
             l = mContents != null ? mContents.invoke(info) : (fContents != null ? fContents.get(info) : null);
-        } catch (Throwable t) { Hook.log("cosf contents: " + t); }
+        } catch (Throwable t) { Hook.log("cosf contents: ", t); }
         if (!(l instanceof List)) return null;
         ArrayList<Object> out = new ArrayList<>((List<Object>) l);
         if (!out.isEmpty()) {
@@ -267,7 +267,7 @@ final class CosFolder {
         if (backCb == null && Build.VERSION.SDK_INT >= 33) {
             backCb = new android.window.OnBackInvokedCallback() {
                 @Override public void onBackInvoked() {
-                    try { Panel c = cur; if (c != null) c.close(true); } catch (Throwable t) { Hook.log("cosf back cb: " + t); }
+                    try { Panel c = cur; if (c != null) c.close(true); } catch (Throwable t) { Hook.log("cosf back cb: ", t); }
                 }
             };
         }
@@ -334,7 +334,7 @@ final class CosFolder {
                 TX.apply();
                 scR = px;
                 return true;
-            } catch (Throwable t) { bbrBroken = true; Hook.log("cosf winblur: " + t); return false; }
+            } catch (Throwable t) { bbrBroken = true; Hook.log("cosf winblur: ", t); return false; }
         }
         /** Window blur back to 0 right now (every exit path of the panel). */
         void off() {
@@ -435,7 +435,7 @@ final class CosFolder {
             try {
                 Panel p = cur;
                 if (p != null && p.showing && !p.closing && g("aodwp_cos_flp", 1) == 1) { p.handoff(); return true; }
-            } catch (Throwable t) { Hook.log("cosf long: " + t); }
+            } catch (Throwable t) { Hook.log("cosf long: ", t); }
             return false;
         }
     };
@@ -473,7 +473,7 @@ final class CosFolder {
 
         final Choreographer.FrameCallback frame = new Choreographer.FrameCallback() {
             @Override public void doFrame(long now) {
-                try { onFrame(now); } catch (Throwable t) { Hook.log("cosf frame: " + t); closeNow(true); }
+                try { onFrame(now); } catch (Throwable t) { Hook.log("cosf frame: ", t); closeNow(true); }
             }
         };
 
@@ -537,7 +537,7 @@ final class CosFolder {
                 Class<?> c = act.getClassLoader().loadClass("com.android.launcher3.touch.ItemClickHandler");
                 Object l = c.getField("INSTANCE").get(null);
                 if (l instanceof View.OnClickListener) return click = (View.OnClickListener) l;
-            } catch (Throwable t) { Hook.log("cosf click: " + t); }
+            } catch (Throwable t) { Hook.log("cosf click: ", t); }
             return null;
         }
 
@@ -583,7 +583,7 @@ final class CosFolder {
                         c.ta = -1;
                         return true;
                     }
-                } catch (Throwable t) { Hook.log("cosf apply: " + t); }
+                } catch (Throwable t) { Hook.log("cosf apply: ", t); }
             }
             try {
                 if (layoutId == -1) layoutId = act.getResources().getIdentifier("folder_application", "layout", act.getPackageName());
@@ -606,7 +606,7 @@ final class CosFolder {
                         }
                     }
                 }
-            } catch (Throwable t) { Hook.log("cosf inflate: " + t); }
+            } catch (Throwable t) { Hook.log("cosf inflate: ", t); }
             // fallback: own icon view (launches through the same click handler)
             IconView f = c.fb != null ? c.fb : new IconView(act);
             f.iconPx = iconPx; f.top = Math.round(dp(7));
@@ -778,13 +778,13 @@ final class CosFolder {
                 act.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                         android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, (android.window.OnBackInvokedCallback) backCallback());
                 backReg = true;
-            } catch (Throwable t) { Hook.log("cosf regBack: " + t); }
+            } catch (Throwable t) { Hook.log("cosf regBack: ", t); }
         }
         void unregBack() {
             if (!backReg) return;
             backReg = false;
             try { act.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) backCallback()); }
-            catch (Throwable t) { Hook.log("cosf unregBack: " + t); }
+            catch (Throwable t) { Hook.log("cosf unregBack: ", t); }
         }
 
         void saveWs() {
@@ -909,7 +909,7 @@ final class CosFolder {
                     rv[idx] = ch; ra[idx] = ch.getAlpha() < 0.05f ? 1f : ch.getAlpha(); bx[idx] = cx; by[idx] = cy; bz[idx] = w; rok[idx] = true; rhid[idx] = false;
                 }
                 if (!moreOk) { mx = plate.centerX(); my = plate.centerY(); mz = plate.width() * 0.15f; }
-            } catch (Throwable t) { Hook.log("cosf captureBig: " + t); }
+            } catch (Throwable t) { Hook.log("cosf captureBig: ", t); }
         }
 
         /** Hide (h=true) or restore the real tile of item i; no-op when already in that state. */
@@ -1157,7 +1157,7 @@ final class CosFolder {
             try {
                 Method m = method(f.getClass(), "animateOpen");
                 if (m != null) m.invoke(f);
-            } catch (Throwable t) { Hook.log("cosf handoff: " + t); }
+            } catch (Throwable t) { Hook.log("cosf handoff: ", t); }
             finally { BYPASS = false; }
         }
 

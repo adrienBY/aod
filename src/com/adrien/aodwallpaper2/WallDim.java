@@ -54,7 +54,7 @@ final class WallDim {
                     // a random moment with a stale time: an out-of-step frame -> the "sometimes vibrates" lock morph.
                     if (pumping && !inPump && Lucent.g("aodwp_walldim_onedrawer", 1) == 1) { foreign++; pump(); p.setResult(null); return; }
                     if (draw(p.thisObject, (Bitmap) p.args[0])) p.setResult(null);
-                } catch (Throwable t) { Hook.log("walldim draw hook: " + t); }   // falls through to the stock draw
+                } catch (Throwable t) { Hook.log("walldim draw hook: ", t); }   // falls through to the stock draw
             }
         });
         // keep the bitmap loaded (stock unloads it after every draw): we redraw it every frame during the lock
@@ -71,7 +71,7 @@ final class WallDim {
             HandlerThread ht = new HandlerThread("aodwp-walldim", android.os.Process.THREAD_PRIORITY_DISPLAY);
             ht.start();
             H = new Handler(ht.getLooper());
-        } catch (Throwable t) { Hook.log("walldim thread: " + t); }
+        } catch (Throwable t) { Hook.log("walldim thread: ", t); }
         Hook.log("walldim hook ok");
     }
 
@@ -107,9 +107,9 @@ final class WallDim {
             float sd = Stage.dim();                             // v105: the lock screen's dim, under the staged clock
             if (sd > 0.003f) c.drawColor(Math.round(255 * sd) << 24);
             try { Probe.wallDraw(); } catch (Throwable ignored) {}
-            try { WallClock.drawOn(c, f, e); } catch (Throwable t) { Hook.log("wclock draw: " + t); WallClock.phase = 0; }
-            try { WallClock.drawUnlock(c, f, e); } catch (Throwable t) { Hook.log("wclock unlock draw: " + t); WallClock.unlockEnd("draw error"); }
-            try { Stage.draw(c, f, e); } catch (Throwable t) { Hook.log("stage draw: " + t); Stage.die("draw error"); }
+            try { WallClock.drawOn(c, f, e); } catch (Throwable t) { Hook.log("wclock draw: ", t); WallClock.phase = 0; }
+            try { WallClock.drawUnlock(c, f, e); } catch (Throwable t) { Hook.log("wclock unlock draw: ", t); WallClock.unlockEnd("draw error"); }
+            try { Stage.draw(c, f, e); } catch (Throwable t) { Hook.log("stage draw: ", t); Stage.die("draw error"); }
             try { XposedHelpers.setBooleanField(e, "mDrawn", true); } catch (Throwable ignored) {}
         } finally {
             try { s.unlockCanvasAndPost(c); } catch (Throwable ignored) {}
@@ -136,7 +136,7 @@ final class WallDim {
     static void lock(long t0) {
         try { WallClock.unlockEnd("lock"); } catch (Throwable ignored) {}
         if (!handles()) return;
-        try { WallClock.capture(t0); } catch (Throwable t) { Hook.log("wclock: " + t); }
+        try { WallClock.capture(t0); } catch (Throwable t) { Hook.log("wclock: ", t); }
         go(level, aodDim(), t0, Math.max(100, Lucent.g("aodwp_walldim_ms", 900)), LOCK_EASE);   // v81: a real 700 ms curve (the 320 spring was done in ~200 ms)
         Hook.log("walldim: lock -> " + aodDim());
     }
@@ -183,7 +183,7 @@ final class WallDim {
                 else pumping = false;
             } catch (Throwable t) {
                 pumping = false; anim = false; failed = true; level = 0f;      // never leave the wallpaper dimmed
-                Hook.log("walldim frame: " + t + " -> disabled, restoring the plain wallpaper");
+                Hook.log("walldim frame: ", t, " -> disabled, restoring the plain wallpaper");
                 try { redraw(); } catch (Throwable ignored) {}
             }
         }

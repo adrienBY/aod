@@ -104,7 +104,7 @@ final class FxRender {
             return true;
         } catch (Throwable e) {
             dead = true;
-            Hook.log("fx render off: " + e);
+            Hook.log("fx render off: ", e);
             return false;
         }
     }

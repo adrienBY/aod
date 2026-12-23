@@ -24,7 +24,7 @@ import java.lang.ref.WeakReference;
  *
  * Keys: aodwp_cos_adapt_on / _off (switch thresholds, luminance x1000, 620 / 520; the first decision after a new
  *       wallpaper uses their midpoint, no hysteresis), aodwp_cos_adapt_sat (sample saturation gain x100, 100).
- * v143: colours fitted offline against 5 ColorOS 17 glaze screenshots (Lab dE, /home/claude/agents/adaptmatch). Glaze
+ * v143: colours fitted offline against 5 ColorOS 17 glaze screenshots (Lab dE). Glaze
  *       digits keep the wallpaper hue and are mid-to-light vivid tints, not near-white: on dark / saturated
  *       wallpapers they stay fairly saturated; dark digits (only on light wallpapers, Y > ~0.6) are a mid-dark tint.
  *  light digits (x100): value = _lv0 73 + _lv1 32 x mean wallpaper value, clamped to [_lvmin 76, _light 100];
@@ -33,13 +33,7 @@ import java.lang.ref.WeakReference;
  *  dark digits (x100): value _dark 60 (<= 66); saturation = mean sat x _dsat 450, clamped to [_dsat_min 20, _dsat_max 55];
  *       bottom = saturation x _dbot_sat 80, value x _dbot_v 84, opaque.
  *  grey wallpapers (mean chroma < 0.06): saturation 0.02 (light) / 0.04 (dark).
- * v144 glaze (ClockGlaze, lock clock drawn by the stage, aodwp_stage 1; fitted in /home/claude/agents/glaze):
- *  aodwp_cos_adapt_glaze 1 (on/off); _glaze_t 71 (wallpaper detail gain x100, light digits), _glaze_t_dark 0;
- *  _glaze_frost 31 (frost sigma, dp x10), _glaze_base 694 (base-level sigma, dp x10); _glaze_bend 0 (edge bend, dp x10);
- *  _glaze_rim 7 (inner edge glow x100), _glaze_rim_dark 0, _glaze_rim_w 15 (dp x10), _glaze_rim_amb 95 / _glaze_rim_dir 71
- *  (glow = amb + dir x outward normal x: lit right, faint left); _glaze_scr 0 (0 additive .. 100 screen-like gain);
- *  _glaze_soft 40 (height-map blur, dp x10); _glaze_in 450 (ms, flat -> glaze ramp after the stage takes the clock).
- *  The AOD, the unlock morph and the home clock keep the flat fill.
+ * The AOD, the unlock morph and the home clock use the same flat fill.
  */
 final class Adapt {
     static boolean on() { return Lucent.g("aodwp_cos_clock_style", 0) == 2; }
@@ -77,17 +71,14 @@ final class Adapt {
                 Bitmap t = Bitmap.createScaledBitmap(src, Math.max(1, Math.round(bw / k)), Math.max(1, Math.round(bh / k)), true);
                 s.bw = bw; s.bh = bh; s.tex = t; fresh = true;
                 at = 0;                                                  // recompute on the next clock frame
-                try { ClockGlaze.warm(); } catch (Throwable ignored) {}   // v149: compile off the draw paths
                 Hook.log("adapt: " + (s == LOCK ? "lock" : "home") + " texture " + t.getWidth() + "x" + t.getHeight());
-            } catch (Throwable x) { Hook.log("adapt texture: " + x); }
+            } catch (Throwable x) { Hook.log("adapt texture: ", x); }
             finally { if (tmp != null) try { tmp.recycle(); } catch (Throwable ignored) {} s.busy = false; }
         } }, "aodwp-adapt");
         th.setPriority(Thread.MIN_PRIORITY + 1);
         th.start();
     }
 
-    /** v146: the lock wallpaper copy (the view-drawn clock's glaze source). */
-    static Slot lockSlot() { return LOCK.tex != null && LOCK.eng() != null ? LOCK : HOME.tex != null ? HOME : null; }
     static final float[] MAP = new float[3];
     /** texel -> screen for slot s (LockWidgets.extMap). */
     static boolean map(Slot s, Context c, Matrix out) {
@@ -127,7 +118,7 @@ final class Adapt {
         long now = SystemClock.uptimeMillis();
         if (now - at < 300) return cols;
         at = now;
-        try { compute(); } catch (Throwable t) { Hook.log("adapt: " + t); }
+        try { compute(); } catch (Throwable t) { Hook.log("adapt: ", t); }
         return cols;
     }
 
@@ -148,7 +139,7 @@ final class Adapt {
         boolean hok = sample(hs, c, hr, S2);
         if (!hok) System.arraycopy(S1, 0, S2, 0, 5);
         float on = Lucent.g("aodwp_cos_adapt_on", 620) / 1000f, off = Lucent.g("aodwp_cos_adapt_off", 520) / 1000f;
-        float br = WallDim.on() ? Math.max(0.05f, Math.min(1f, Lucent.g("aodwp_walldim_bright", 57) / 100f)) : 1f;
+        float br = WallDim.on() ? Math.max(0.05f, Math.min(1f, Lucent.g("aodwp_walldim_bright", 26) / 100f)) : 1f;
         float lAod = S1[0] * (float) Math.pow(br, 2.2);
         if (fresh) {                                     // v143: a stale state must not carry over to another wallpaper
             fresh = false; float mid = (on + off) * 0.5f;
@@ -170,10 +161,9 @@ final class Adapt {
                 try {
                     android.provider.Settings.Global.putInt(fc.getContentResolver(), "aodwp_cos_adapt_home_b", b0);
                     android.provider.Settings.Global.putInt(fc.getContentResolver(), "aodwp_cos_adapt_home_t", t0);
-                } catch (Throwable x) { Hook.log("adapt publish: " + x); }
+                } catch (Throwable x) { Hook.log("adapt publish: ", x); }
             } }, "aodwp-adapt-pub").start();
         }
-        try { publishFrame(c, hs); } catch (Throwable ignored) {}
         String lg = (dLock ? "D" : "L") + (dAod ? "D" : "L") + (dHome ? "D" : "L");
         if (!lg.equals(lastLog)) {
             lastLog = lg;
@@ -181,28 +171,6 @@ final class Adapt {
                 + " hue " + Math.round(S1[1]) + "/" + Math.round(S2[1]) + " -> lock " + (dLock ? "dark" : "light") + " #" + Integer.toHexString(a[0])
                 + ", aod " + (dAod ? "dark" : "light") + ", home " + (dHome ? "dark" : "light") + " #" + Integer.toHexString(h[0]) + " rect " + r.toShortString());
         }
-    }
-    /** v154: where SystemUI puts the home wallpaper on screen (whole bitmap -> screen rect, offsets + WM zoom), so the
-     *  launcher's home-clock glaze samples exactly the same pixels as the wallpaper's own copies. */
-    static int pubL = Integer.MIN_VALUE, pubTp, pubR, pubBt, pubA;
-    private static void publishFrame(Context c, Slot s) {
-        Bitmap t = s.tex;
-        if (t == null || !map(s, c, PM)) return;
-        RectF r = new RectF(0, 0, t.getWidth(), t.getHeight()); PM.mapRect(r);
-        final int l = Math.round(r.left), tp = Math.round(r.top), rr = Math.round(r.right), b = Math.round(r.bottom);
-        final int asp = Math.round(1000f * s.bw / Math.max(1, s.bh));
-        if (Math.abs(l - pubL) <= 2 && Math.abs(tp - pubTp) <= 2 && Math.abs(rr - pubR) <= 2 && Math.abs(b - pubBt) <= 2 && asp == pubA) return;
-        pubL = l; pubTp = tp; pubR = rr; pubBt = b; pubA = asp;
-        final Context fc = c;
-        new Thread(new Runnable() { public void run() {
-            try {
-                android.content.ContentResolver cr = fc.getContentResolver();
-                android.provider.Settings.Global.putInt(cr, "aodwp_cos_glaze_fl", l); android.provider.Settings.Global.putInt(cr, "aodwp_cos_glaze_ft", tp);
-                android.provider.Settings.Global.putInt(cr, "aodwp_cos_glaze_fr", rr); android.provider.Settings.Global.putInt(cr, "aodwp_cos_glaze_fb", b);
-                android.provider.Settings.Global.putInt(cr, "aodwp_cos_glaze_fa", asp);
-                Hook.log("adapt: published glaze frame [" + l + "," + tp + "][" + rr + "," + b + "] aspect " + asp);
-            } catch (Throwable x) { Hook.log("adapt frame publish: " + x); }
-        } }, "aodwp-glaze-pub").start();
     }
     static final Matrix PM = new Matrix();
     static String f3(float v) { return String.format(java.util.Locale.US, "%.3f", v); }
@@ -239,7 +207,7 @@ final class Adapt {
 
     private static float k(String key, int def) { return Lucent.g(key, def) / 100f; }
     private static float cl(float v, float lo, float hi) { return Math.max(lo, Math.min(hi, v)); }
-    /** v143 glaze colours (see the header): {top, bottom}, both opaque - CosClock.glazeA() makes them a bit see-through. */
+    /** v143 glaze colours (see the header): {top, bottom}, both opaque - CosClock.adaptAlpha() makes them a bit see-through. */
     private static int[] col(boolean dark, float[] s) {
         float hue = s[1], sat = s[3];
         boolean grey = s[2] < 0.06f;
