@@ -168,12 +168,17 @@ final class HomeClock {
             int[] dg2 = Tone.digits(c);
             sTop = dg2[0];
             sBot = dg2[1];
+            if (g(c, "aodwp_cos_clock_style", 0) == 2) {       // v140: Adaptive - colours SystemUI measured on the home wallpaper
+                int at = g(c, "aodwp_cos_adapt_home_t", 0), ab = g(c, "aodwp_cos_adapt_home_b", 0);
+                if (at != 0 && ab != 0) { sTop = at; sBot = ab; }
+            }
             sRed = Tone.accent(c);
             sAlphaLock = g(c, "aodwp_cos_clock_alpha", 255) / 255f;
             int la = g(c, "aodwp_cos_clock_alpha", 255);                      // v104: same opacity as the lock clock
             sAlphaHome = g(c, "aodwp_cos_hclock_alpha", la) / 255f;
             sAlphaRedHome = g(c, "aodwp_cos_hclock_red_alpha", la) / 255f;
             setVisibility(on ? VISIBLE : GONE);
+            try { if (on) Glaze.prepare(getContext()); } catch (Throwable ignored) {}   // v151: frost before the first show
         }
 
         void register() {
@@ -365,11 +370,23 @@ final class HomeClock {
             try { if (rebuild()) invalidate(); } catch (Throwable e) { Hook.log("hclock layout: " + e); }
         }
 
+        // v151: the home clock through the shared Glaze entry point (screen canvas = inverse of the view chain)
+        private final android.graphics.Matrix gzS = new android.graphics.Matrix(), gzZ = new android.graphics.Matrix();
+        boolean glaze(Canvas cv, float am, float ar) {
+            if (!Glaze.on()) return false;
+            WallFrost.chain(this, gzS);
+            if (!gzS.invert(gzZ)) return false;
+            boolean ok = Glaze.draw(cv, gzZ, clock, am, ar, getContext());
+            if (ok && !Glaze.ready(getContext())) postInvalidateDelayed(250);
+            return ok;
+        }
+
         @Override protected void onDraw(Canvas cv) {
             if (!on) return;
             try {
                 if (clock.matK > 0f) Mat.watch(this);      // v104: redraw once the material bitmap is generated
-                clock.draw(cv, CosClock.lerp(sAlphaLock, sAlphaHome, morph), CosClock.lerp(sAlphaLock, sAlphaRedHome, morph)); }
+                float am = CosClock.lerp(sAlphaLock, sAlphaHome, morph), ar = CosClock.lerp(sAlphaLock, sAlphaRedHome, morph);
+                if (!glaze(cv, am, ar)) clock.draw(cv, am, ar); }
             catch (Throwable t) { if (!errLogged) { errLogged = true; Hook.log("hclock draw: " + t); } }
         }
 

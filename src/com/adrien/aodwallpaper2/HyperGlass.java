@@ -248,7 +248,8 @@ class HyperGlass {
      * Draws the glass for one surface. Returns false if nothing was drawn (caller should fall back).
      * bounds in canvas space; corner in px; alpha 0..255.
      */
-    static boolean paint(Canvas cv, Rect bounds, float corner, int kind, View v, Context c, St[] holder, int alpha) {
+    static boolean paint(Canvas cv, Rect bounds, float corner, int kind, View v, Context c, St[] holder, int alpha, Object key) {
+        final int alpha0 = alpha;   // v120: own alpha (the view system adds the ancestors' alpha to what we draw)
         if (CosFolder.FADING && v != null) alpha = Math.round(alpha * effAlpha(v));
         if (bounds.width() <= 0 || bounds.height() <= 0 || alpha <= 0) return true;
         boolean cos = CosFolder.on();
@@ -260,8 +261,23 @@ class HyperGlass {
         boolean live = cv.isHardwareAccelerated() && Lucent.live();
         Object vri = live ? (v != null ? vriOf(v) : null) : null;
         if (live && vri == null) { WeakReference<Object> w = lastVri; vri = w == null ? null : w.get(); }
-        boolean blurred = false;
-        if (vri != null) {
+        boolean blurred = false, sg = false;
+        // v120: live per-surface blur layer (follows the surface's transform and fade every frame); tint drawn here
+        // v121: own shader glass on static wallpapers (blur + vibrancy + grain + rim bend), tint included
+        if (v != null && ShaderGlass.on() && ShaderGlass.ready(c)) {
+            int sr = Math.round(dp(c, kind == F ? g("aodwp_hglass_fradius", 30) : g("aodwp_hglass_radius", 50)));
+            if (ShaderGlass.draw(cv, v, bounds, corner, col, alpha0 / 255f, sr)) { blurred = true; sg = true; if (key != null) LiveBlur.drop(key); }
+        }
+        if (!blurred && live && v != null && key != null && LiveBlur.on()) {
+            int lr = Math.round(dp(c, kind == F ? g("aodwp_hglass_fradius", 30) : g("aodwp_hglass_radius", 50)));
+            if (LiveBlur.track(key, v, cv, bounds, corner, lr, alpha0 / 255f)) {
+                P.setShader(null); P.setStyle(Paint.Style.FILL);
+                P.setColor(Color.argb(Color.alpha(col) * alpha0 / 255, Color.red(col), Color.green(col), Color.blue(col)));
+                R.set(bounds); cv.drawRoundRect(R, corner, corner, P);
+                blurred = true;
+            }
+        }
+        if (!blurred && vri != null) {
             try {
                 St st = stateFor(null, holder[0], vri);
                 holder[0] = st;
@@ -287,6 +303,7 @@ class HyperGlass {
         }
         if (!logged) { logged = true; Hook.log("glass drawing kind=" + kind + " blurred=" + blurred + " col=" + Integer.toHexString(col) + " r=" + corner + " cos=" + cos); }
         float dens = c.getResources().getDisplayMetrics().density;
+        if (sg) return true;   // v123: shader glass carries its own rim
         if (cos && g("aodwp_cos_edge", 1) == 1 && drawEdge(cv, bounds, corner, alpha, dens)) return true;
         // soft top highlight
         if (g("aodwp_hglass_hilite", 1) == 1) {
@@ -321,7 +338,7 @@ class HyperGlass {
                     Context ctx = v != null ? v.getContext() : Lucent.ctx();
                     if (ctx != null) {
                         int a = v == null || CosFolder.FADING ? 255 : Math.round(255 * v.getAlpha());
-                        paint(c, getBounds(), dp(ctx, g("aodwp_hglass_corner", 20)), W, v, ctx, st, a);
+                        paint(c, getBounds(), dp(ctx, g("aodwp_hglass_corner", 20)), W, v, ctx, st, a, this);
                     }
                 }
             } catch (Throwable t) { Hook.log("glassbg: " + t); }
@@ -467,7 +484,7 @@ class HyperGlass {
                             int a = 255;
                             if (fPaintF != null) a = ((Paint) fPaintF.get(self)).getAlpha();
                             St[] h = {STATES.get(self)};
-                            if (paint(cv, self.getBounds(), r > 0 ? r : dp(c, g("aodwp_hglass_corner", 20)), kind, v, c, h, a)) {
+                            if (paint(cv, self.getBounds(), r > 0 ? r : dp(c, g("aodwp_hglass_corner", 20)), kind, v, c, h, a, self)) {
                                 STATES.put(self, h[0]);
                                 p.setResult(null);
                             }

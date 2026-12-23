@@ -1662,6 +1662,7 @@ class Clock {
             try { CosClock.drawLock(v, cv, dg, d); drawn = true; }
             catch (Throwable t) { if (!loggedCos) { loggedCos = true; Hook.log("cos clock draw: " + t); } }
             try { Weather.lock(v); } catch (Throwable t) { }
+            try { LockWidgets.tick(v, d, awake); } catch (Throwable t) { }   // v139: ColorOS lock widgets
             if (!drawn) gm = geom(v, d);
         }
         if (!drawn) for (int i = 0; i < 4; i++) {

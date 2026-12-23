@@ -348,6 +348,32 @@ final class BigGlass {
             if (!rebuild(pb, h, type, ox, oy, scaled, now)) return false;
         }
 
+        // v121: own shader glass on static wallpapers, clipped to the plate path; white tint/highlight/rim from layers()
+        if (ShaderGlass.on() && ShaderGlass.ready(c)) {
+            if (cSh > 0 && !shadowBroken) {
+                try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: " + t); }
+            }
+            int sc = cv.save();
+            boolean ok;
+            try { cv.clipPath(h.path); ok = ShaderGlass.draw(cv, v, h.ri, h.corner + 2f * den, 0, 1f, dp(c, cBlur)); }
+            finally { cv.restoreToCount(sc); }
+            if (ok) {
+                LiveBlur.drop(h.key);   // v123: no frost layers on top, the shader is the whole glass
+                return true;
+            }
+        }
+        // v120: live per-plate blur layer (LiveBlur) replaces both the pre-blurred WallFrost copy and the gated window blur
+        if (LiveBlur.on()) {
+            int lr = Math.round(dp(c, cBlur));
+            if (LiveBlur.track(h.key, v, cv, h.ri, h.corner, lr, 1f)) {
+                if (cSh > 0 && !shadowBroken) {
+                    try { drawShadow(cv, h, den, now, 1f, v); } catch (Throwable t) { shadowBroken = true; Hook.log("bglass shadow: " + t); }
+                }
+                layers(cv, h, den, cTint, 1f, null, null);
+                if (!logged) { logged = true; Hook.log("bglass live layer r=" + h.r.toShortString()); }
+                return true;
+            }
+        }
         if (WallFrost.active(c)) {
             try { drawFrost(v, h, cv, c, den, now); return true; }
             catch (Throwable t) { Hook.log("bglass frost: " + t); WallFrost.state = WallFrost.FAILED; }

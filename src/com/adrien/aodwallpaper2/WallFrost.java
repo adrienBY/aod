@@ -31,6 +31,12 @@ final class WallFrost {
     static final int NONE = 0, BUILDING = 1, READY = 2, FAILED = 3, LIVE = 4;
     static volatile int state = NONE;
     static volatile Bitmap bm;
+    static volatile Bitmap bmClear;
+    // v125: the WHOLE scrollable wallpaper as displayed (not just the centre screen), unblurred, 1/8 scale,
+    // plus the live offset the launcher sends to the WM, so the shader glass samples exactly what is behind it on every page
+    static volatile Bitmap bmPan; static volatile float panW, panH;   // displayed size in screen px
+    static volatile float xo = 0.5f, yo = 0.5f; static volatile int offGen;                   // v121: unblurred 1/16 texture, blurred live by ShaderGlass
+    static volatile Bitmap bmFull;                    // v154: the whole wallpaper bitmap, <= 384 px (the glaze, mapped like SystemUI)
     static volatile Bitmap bmIco;                     // v82: same texture, blurred at the icon tiles' strength (aodwp_cos_tile_blur)
     static volatile int builtIco = -1;
     static volatile float zoom;                       // last WallpaperManager.setWallpaperZoomOut value seen in this process
@@ -82,6 +88,19 @@ final class WallFrost {
 
     /** Hooks setWallpaperZoomOut so the frost can follow the launcher's depth zoom (only used when aodwp_bglass_zoomk != 0). */
     static void hookZoom() {
+        try {   // v125: follow the page scroll (WallpaperOffsetInterpolator may call this off the UI thread)
+            XposedBridge.hookAllMethods(WallpaperManager.class, "setWallpaperOffsets", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.args.length < 3 || !(p.args[1] instanceof Float) || !(p.args[2] instanceof Float)) return;
+                        float x = (Float) p.args[1], y = (Float) p.args[2];
+                        if (Math.abs(x - xo) < 0.0005f && Math.abs(y - yo) < 0.0005f) return;
+                        xo = x; yo = y; offGen++;
+                        ShaderGlass.offsetChanged();
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable t) { Hook.log("wallfrost offset hook: " + t); }
         try {
             XposedBridge.hookAllMethods(WallpaperManager.class, "setWallpaperZoomOut", new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
@@ -116,17 +135,37 @@ final class WallFrost {
         WallpaperManager wm = WallpaperManager.getInstance(c);
         boolean live = false;
         try { live = wm.getWallpaperInfo() != null; } catch (Throwable ignored) {}
-        if (live) { state = LIVE; bm = null; Hook.log("wallfrost: live wallpaper, using live blur"); BigGlass.invalidateAll(); return; }
+        if (live) { state = LIVE; bm = null; bmClear = null; bmPan = null; Hook.log("wallfrost: live wallpaper, using live blur"); BigGlass.invalidateAll(); return; }
         DisplayMetrics dm = c.getResources().getDisplayMetrics();
         int sw = Math.min(dm.widthPixels, dm.heightPixels), sh = Math.max(dm.widthPixels, dm.heightPixels);
         Bitmap src = fetch(wm);
         if (src == null) { state = FAILED; Hook.log("wallfrost: no wallpaper bitmap"); BigGlass.invalidateAll(); return; }
+        try {
+            int fw = src.getWidth(), fh = src.getHeight(); float fk = Math.max(1f, Math.max(fw, fh) / 384f);
+            bmFull = Bitmap.createScaledBitmap(src, Math.max(1, Math.round(fw / fk)), Math.max(1, Math.round(fh / fk)), true);
+            Hook.log("wallfrost: full copy " + bmFull.getWidth() + "x" + bmFull.getHeight() + " of " + fw + "x" + fh);
+        } catch (Throwable t) { bmFull = null; }
         int tw = Math.max(8, sw / 8), th = Math.max(8, sh / 8);
         // v83: the part the WM shows: its wallpaper crop (not the whole file) at the launcher's offset
         int iw = src.getWidth(), ih = src.getHeight();
         float[] vr = WpCrop.visible(c, WallpaperManager.FLAG_SYSTEM, iw, ih, sw, sh, null);   // launcher: offset 0.5 (see header)
         int cx = Math.max(0, Math.round(vr[0])), cy = Math.max(0, Math.round(vr[1]));
         int cw = Math.min(iw - cx, Math.round(vr[2])), ch = Math.min(ih - cy, Math.round(vr[3]));
+        Bitmap pan = null; float pw = sw, ph = sh;
+        try {
+            android.graphics.Rect r = WpCrop.crop(c, WallpaperManager.FLAG_SYSTEM, iw, ih, sw, sh);
+            int rx = Math.max(0, r.left), ry = Math.max(0, r.top), rw = Math.min(iw - rx, r.width()), rh = Math.min(ih - ry, r.height());
+            float sc = Math.max(sw / (float) rw, sh / (float) rh);
+            pw = rw * sc; ph = rh * sc;
+            Bitmap pc = Bitmap.createBitmap(src, rx, ry, Math.max(1, rw), Math.max(1, rh));
+            int pxw = Math.max(8, Math.round(pw / 8f)), pxh = Math.max(8, Math.round(ph / 8f));
+            while (pc.getWidth() >= pxw * 2 && pc.getHeight() >= pxh * 2) {
+                Bitmap n = Bitmap.createScaledBitmap(pc, Math.max(pxw, pc.getWidth() / 2), Math.max(pxh, pc.getHeight() / 2), true);
+                if (pc != src) pc.recycle(); pc = n;
+            }
+            pan = Bitmap.createScaledBitmap(pc, pxw, pxh, true);
+            if (pc != src && pc != pan) pc.recycle();
+        } catch (Throwable t) { Hook.log("wallfrost pan: " + t); pan = null; }
         Bitmap cur = Bitmap.createBitmap(src, cx, cy, Math.max(1, cw), Math.max(1, ch));
         if (cur != src) src.recycle();
         while (cur.getWidth() >= tw * 2 && cur.getHeight() >= th * 2) {      // stepwise halving = clean downscale
@@ -138,6 +177,8 @@ final class WallFrost {
         if (!small.isMutable() || small.getConfig() != Bitmap.Config.ARGB_8888) {
             Bitmap m = small.copy(Bitmap.Config.ARGB_8888, true); small.recycle(); small = m;
         }
+        Bitmap clr = small.copy(Bitmap.Config.ARGB_8888, false);   // v122: 1/8 res, the lighter blur needs the detail
+        if (clr == small) clr = small.copy(Bitmap.Config.ARGB_8888, false);
         int blurDp = Lucent.g("aodwp_bglass_blur", 40);
         // live blur radius R px ~ gaussian sigma R/2; at 1/8 scale sigma' = R/16; 3 box passes of radius ~sigma' approximate it
         float den = dm.density;
@@ -156,7 +197,7 @@ final class WallFrost {
         small.setPixels(px, 0, tw, 0, 0, tw, th);
         if (my != gen) { small.recycle(); return; }
         texW = tw; texH = th; scrW = sw; scrH = sh; builtBlur = blurDp;
-        bmIco = ico; builtIco = tb;
+        bmIco = ico; builtIco = tb; bmClear = clr; panW = pw; panH = ph; bmPan = pan; Hook.log("wallfrost pan " + (pan == null ? "none" : pan.getWidth() + "x" + pan.getHeight()) + " shown " + Math.round(pw) + "x" + Math.round(ph));
         bm = small; state = READY;
         HyperIcons.invalidateFrost();
         Hook.log("wallfrost ready " + tw + "x" + th + " r=" + r + " from " + iw + "x" + ih);

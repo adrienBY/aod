@@ -33,7 +33,7 @@ final class WallDim {
     static long a0;
     static TimeInterpolator ip;
     static volatile boolean anim;
-    static boolean pumping, hiRate;
+    static volatile boolean pumping; static boolean hiRate;
     static Handler H;
 
     static boolean on() { return Lucent.g("aodwp_walldim", 1) == 1; }
@@ -50,6 +50,9 @@ final class WallDim {
                 try {
                     if (!on() || failed || p.args.length != 1 || !(p.args[0] instanceof Bitmap)) return;
                     ENG = new WeakReference<>(p.thisObject);
+                    // v133: while our frame pump runs, it is the ONLY drawer. A system-triggered draw in between landed at
+                    // a random moment with a stale time: an out-of-step frame -> the "sometimes vibrates" lock morph.
+                    if (pumping && !inPump && Lucent.g("aodwp_walldim_onedrawer", 1) == 1) { foreign++; pump(); p.setResult(null); return; }
                     if (draw(p.thisObject, (Bitmap) p.args[0])) p.setResult(null);
                 } catch (Throwable t) { Hook.log("walldim draw hook: " + t); }   // falls through to the stock draw
             }
@@ -97,6 +100,8 @@ final class WallDim {
             try { XposedHelpers.setObjectField(e, "mLastDest", f); } catch (Throwable ignored) {}
             try { ((Rect) XposedHelpers.getObjectField(e, "mLastWallpaperSize")).set(0, 0, b.getWidth(), b.getHeight()); } catch (Throwable ignored) {}
             c.drawBitmap(b, null, f, null);
+            try { LockWidgets.wall(b, f, e); } catch (Throwable ignored) {}   // v139: lock widget glass texture
+            try { Adapt.wall(b, f, e); } catch (Throwable ignored) {}         // v140: Adaptive clock colours
             float l = level;
             if (l > 0.003f) c.drawColor(Math.round(255 * Math.min(1f, l)) << 24);
             float sd = Stage.dim();                             // v105: the lock screen's dim, under the staged clock
@@ -113,6 +118,7 @@ final class WallDim {
     }
 
     /** Redraw now with the current level (our thread). */
+    static volatile boolean inPump; static volatile int foreign;
     static void redraw() {
         Object e = ENG != null ? ENG.get() : null;
         if (e == null) return;
@@ -166,12 +172,13 @@ final class WallDim {
                 WallClock.frameMs = ns / 1000000L;               // v101: vsync time (same clock as uptimeMillis)
                 boolean clk = WallClock.animating() || WallClock.unlockAnimating();
                 if (!anim && !clk) { pumping = false; redraw(); return; }
+                inPump = true;
                 if (anim) {
                     float f = (SystemClock.uptimeMillis() - a0) / adur;
                     if (f >= 1f) { level = to; anim = false; }
                     else level = from + (to - from) * ip.getInterpolation(Math.max(0f, f));
                 }
-                redraw();
+                try { redraw(); } finally { inPump = false; }
                 if (anim || WallClock.animating() || WallClock.unlockAnimating()) Choreographer.getInstance().postFrameCallback(this);
                 else pumping = false;
             } catch (Throwable t) {

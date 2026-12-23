@@ -24,7 +24,7 @@ import android.view.View;
 final class Stage {
     private Stage() {}
 
-    static boolean enabled() { return Lucent.g("aodwp_stage", 0) == 1; }
+    static boolean enabled() { return Lucent.g("aodwp_stage", 0) == 1; }   // v146: the view draws the glaze itself now
 
     private static final class Snap {
         final float[] in = new float[11];
@@ -33,7 +33,7 @@ final class Stage {
         final float[] pos = new float[2];
         final ClockFx.P p = new ClockFx.P();
         int top, bot, red;
-        float matK, aMain, aRed, dep;
+        float matK, aMain, aRed, dep, doze;
         boolean fx;
         long seq;
         void copyFrom(Snap o) {
@@ -41,7 +41,7 @@ final class Stage {
             m.set(o.m); pos[0] = o.pos[0]; pos[1] = o.pos[1];
             p.sheenPos = o.p.sheenPos; p.sheenAmt = o.p.sheenAmt; p.glowA = o.p.glowA; p.glowR = o.p.glowR;
             p.len = o.p.len; p.ca = o.p.ca; p.scene = o.p.scene;
-            top = o.top; bot = o.bot; red = o.red; matK = o.matK; dep = o.dep; aMain = o.aMain; aRed = o.aRed; fx = o.fx; seq = o.seq;
+            top = o.top; bot = o.bot; red = o.red; matK = o.matK; dep = o.dep; aMain = o.aMain; aRed = o.aRed; fx = o.fx; seq = o.seq; doze = o.doze;
         }
     }
     private static final Object LOCK = new Object();
@@ -87,8 +87,8 @@ final class Stage {
                 CosClock.screenMatrix(v, PUB.m);
                 PUB.m.preConcat(local);
                 PUB.pos[0] = s.pos[0]; PUB.pos[1] = s.pos[1];
-                PUB.aMain = aMain * ea; PUB.aRed = aRed * ea; PUB.dep = dep;
-                PUB.fx = ClockFx.on();
+                PUB.aMain = aMain * ea; PUB.aRed = aRed * ea; PUB.dep = dep; PUB.doze = d;
+                PUB.fx = ClockFx.on() && !ClockGlaze.on();
                 if (PUB.fx) ClockFx.params(v, s, d, s.pxRange, PUB.p);
                 PUB.seq = ++pubSeq;
                 lastPub = SystemClock.uptimeMillis();
@@ -126,8 +126,11 @@ final class Stage {
     }
     static float dim() { return alive ? Math.max(0f, Math.min(1f, behind)) : 0f; }
 
+    /** v144: flat fill (0) -> glaze (1): follows the wake (1 - doze), and ramps in after the stage takes the clock
+     *  (aodwp_cos_adapt_glaze_in ms), so the AOD's flat clock never pops into the glaze. */
+
     /** Wallpaper frame (wallpaper thread, engine locks held), after the dims and WallClock. */
-    private static final android.graphics.Matrix GM = new android.graphics.Matrix();
+    private static final android.graphics.Matrix GM = new android.graphics.Matrix(), SCR = new android.graphics.Matrix();
     static void draw(Canvas c, Rect surf, Object engine) {
         if (!alive || WallClock.uPhase != 0) return;            // the unlock session has the clock
         View vw = viewRef == null ? null : viewRef.get();       // read-only peek: the view left the lock screen without a last frame
@@ -160,11 +163,14 @@ final class Stage {
             SC.mask = 31;
             glass = ClockGlass.draw(c, SC, GM, wb, surf, dim, DRAW.aMain);
         }
+        boolean glazed = false;
         int save = c.save();
-        if (!glass) try {
+        if (!glass && !glazed) try {
             WallClock.toScreen(c, surf, engine);
+            c.getMatrix(SCR);                                       // v151: the screen canvas for the shared glaze
             c.concat(DRAW.m);
-            if (!(DRAW.fx && FX.draw(c, SC, DRAW.p, DRAW.aMain, DRAW.aRed, DRAW.pos, 1f))) SC.draw(c, DRAW.aMain, DRAW.aRed);
+            if (!Glaze.draw(c, SCR, SC, DRAW.aMain, DRAW.aRed, ctx)
+                && !(DRAW.fx && FX.draw(c, SC, DRAW.p, DRAW.aMain, DRAW.aRed, DRAW.pos, 1f))) SC.draw(c, DRAW.aMain, DRAW.aRed);
         } finally { c.restoreToCount(save); }
         else c.restoreToCount(save);
         if (layer >= 0) { WallClock.cutSubject(c, surf, DRAW.dep); c.restoreToCount(layer); }

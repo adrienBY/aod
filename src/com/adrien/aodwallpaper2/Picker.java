@@ -572,17 +572,20 @@ public class Picker extends Activity {
         switchRow(hc, "Home Screen Clock", "aodwp_cos_hclock", 0, null);
         sliderRow(hc, "Home Clock Height", "aodwp_cos_hclock_hght", HomeClock.H_HOME, 1, 600, RAW);
 
-        LinearLayout st = group(p, "Style", "Glass is the HyperOS 4 look: tall thin digits you can see through, with a bright edge.");
-        segRow(st, null, "aodwp_cos_clock_style", new String[]{"Solid", "Glass"}, seq(2), 0, new Runnable() { public void run() {
+        LinearLayout st = group(p, "Style", "Glass is the HyperOS 4 look: tall thin digits you can see through, with a bright edge. Adaptive is Solid, coloured from the wallpaper behind the clock (dark digits on light wallpapers), like ColorOS.");
+        segRow(st, null, "aodwp_cos_clock_style", new String[]{"Solid", "Glass", "Adaptive"}, seq(3), 0, new Runnable() { public void run() {
             // the HyperOS 4 proportions (measured on the reference: digits ~4.5x taller than wide, edge to edge, touching)
             String[] k = {"aodwp_cos_clock_wght", "aodwp_cos_clock_hght", "aodwp_cos_clock_xs", "aodwp_cos_clock_track", "aodwp_cos_clock_size"};
             int[] glass = {900, 1000, 1000, 0, 250};      // v117: the module's own glass digits, sized on the reference
             int[] solid = {560, CosClock.H_LOCK, 1000, 0, CosClock.SIZE_PERMILLE};
             boolean g = get("aodwp_cos_clock_style", 0) == 1;
+            // v140: Adaptive is the Solid clock (own colours): restore the solid proportions only when leaving Glass
+            boolean was = get("aodwp_cos_clock_style_was", -1) == 1 || (get("aodwp_cos_clock_style_was", -1) == -1 && get("aodwp_cos_clock_wght", 560) == glass[0] && get("aodwp_cos_clock_hght", CosClock.H_LOCK) == glass[1]);
             for (int i = 0; i < k.length; i++) {
-                if (g) { put(k[i] + "_solid", get(k[i], solid[i])); put(k[i], glass[i]); }
-                else put(k[i], get(k[i] + "_solid", solid[i]));
+                if (g) { if (!was) put(k[i] + "_solid", get(k[i], solid[i])); put(k[i], glass[i]); }
+                else if (was) put(k[i], get(k[i] + "_solid", solid[i]));
             }
+            put("aodwp_cos_clock_style_was", g ? 1 : 0);
         }});
         sliderRow(st, "Weight", "aodwp_cos_clock_wght", 560, 1, 1000, RAW);
         sliderRow(st, "Spacing", "aodwp_cos_clock_track", 0, -400, 200, SIGNED);
@@ -592,6 +595,16 @@ public class Picker extends Activity {
         sliderRow(st, "Glass Fill", "aodwp_cos_clock_glass_fill", 40, 0, 100, PCT);
         sliderRow(st, "Glass Edge", "aodwp_cos_clock_glass_rim", 55, 0, 100, PCT);
         sliderRow(st, "Edge Width", "aodwp_cos_clock_glass_w", 50, 10, 200, RAW);
+
+        LinearLayout gz = group(p, "Adaptive & Glaze", "For the Adaptive style. Glaze shows the wallpaper frosted through the digits, like ColorOS 17, on the AOD, lock and home clocks.");
+        switchRow(gz, "Glaze", "aodwp_cos_adapt_glaze", 1, null);
+        sliderRow(gz, "Wallpaper Detail", "aodwp_cos_adapt_glaze_t", 71, 0, 200, PCT);
+        sliderRow(gz, "Frost", "aodwp_cos_adapt_glaze_frost", 31, 5, 150, RAW);
+        sliderRow(gz, "Edge Glow", "aodwp_cos_adapt_glaze_rim", 7, 0, 50, PCT);
+        sliderRow(gz, "Digit Opacity", "aodwp_cos_adapt_glaze_a", 90, 30, 100, PCT);
+        sliderRow(gz, "Dark Digit Opacity", "aodwp_cos_adapt_alpha_dark", 93, 30, 100, PCT);
+        sliderRow(gz, "Light Sweep", "aodwp_cos_adapt_sweep", 60, 0, 100, PCT);
+        sliderRow(gz, "Halo", "aodwp_cos_adapt_shadow", 0, 0, 200, PCT);
 
         LinearLayout col = group(p, "Colour", null);
         colorRow(col, "First Digit", "aodwp_cos_clock_accent", CosClock.RED, CosClock.RED);
