@@ -29,7 +29,7 @@ tools/
   pc/                            PowerShell helpers for a Windows PC with adb
 ```
 
-Git history holds source snapshots tagged `v66 v70 v76 v77d v77j v87h v97 v119 v158 v159`.
+Git history holds one commit per source snapshot: v66, v70, v76, v77d, v77j, v87h, v97, v119, v158, v159.
 
 ## Source map
 

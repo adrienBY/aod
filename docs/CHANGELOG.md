@@ -1,6 +1,6 @@
 # Changelog
 
-Only what is known is listed; earlier builds exist as tagged source snapshots (`v66 v70 v76 v77d v77j v87h v97 v119 v158 v159`).
+Only what is known is listed; earlier sources are in the git history, one commit per snapshot.
 
 * **v159**: cleanup and performance. Compiled, not yet tested on the phone.
   * Lock / unlock: the wallpaper crop is no longer looked up through system calls on the first frame of every transition.
@@ -28,6 +28,6 @@ Only what is known is listed; earlier builds exist as tagged source snapshots (`
   v112e). Fixes the two-step stretch when waking from AOD. Not yet tested on the phone.
 * **v113 to v117**: built, not yet installed (the PC link was down).
 * **v112e**: last version installed and tested on the phone.
-* **v97**: the baseline reinstalled after v98 to v100 were rejected; source tagged `v97`.
+* **v97**: the baseline reinstalled after v98 to v100 were rejected; source in the git history.
 * **v81l** (2026-12-13): lock from home to AOD approved: `WallDim` + `WallClock`, clock pinned at its lock-screen spot,
   date above the clock, one smooth dim curve. No source snapshot of this exact build is kept.
